@@ -220,3 +220,27 @@ def test_zero_perturbation_reproduces_the_trims_force_and_moment(lei_v3_step1_ki
     np.testing.assert_allclose(row["moment_world"], moment, atol=1e-3 * np.linalg.norm(moment))
     assert row["v_a"] == pytest.approx(np.linalg.norm(body.va))
     assert (row["d_alpha_deg"], row["d_beta_deg"]) == (0.0, 0.0)
+
+
+class _LoopSolver(_RecordingSolver):
+    """Records VSM's circulation loop at each solve."""
+
+    gamma_loop_type = "anderson"
+
+    def solve(self, body, gamma_distribution=None):
+        self.loops.append(self.gamma_loop_type)
+        return super().solve(body, gamma_distribution)
+
+
+@pytest.mark.parametrize("loop, used", [(None, "anderson"), ("casadi_newton", "casadi_newton")])
+def test_the_gamma_loop_type_is_honoured_on_a_copy(loop, used):
+    body = _anchor_body()
+    solver = _LoopSolver()
+    solver.loops = []
+    aerodynamic_vsm.frozen_perturbation_march(
+        body, solver, [(0.0, 0.0, (0, 0, 0)), (1.0, 4.0, (0, 0, 0))], ref_lengths=REF,
+        gamma_loop_type=loop,
+    )
+    aerodynamic_vsm.frozen_geometry_perturbation(body, solver, ref_lengths=REF, gamma_loop_type=loop)
+    assert solver.loops and set(solver.loops) == {used}
+    assert solver.gamma_loop_type == "anderson"  # the solver passed is not modified

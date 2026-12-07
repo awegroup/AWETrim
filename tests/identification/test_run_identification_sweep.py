@@ -235,7 +235,10 @@ def test_perturbation_jobs_are_the_configured_grids_without_repeats(sweep):
 
     yaml_file = SCRIPT.parents[2] / "data" / "LEI-V3-KITE" / "identification.yaml"
     _, spec = identification_settings(yaml_file, "sweep", "wireframe")
-    assert sweep.perturbation_jobs(spec) == jobs
+    shipped = sweep.perturbation_jobs(spec)
+    assert set(jobs) < set(shipped) and len(shipped) == 78  # plus +-0.02 on p, q, r
+    assert (0.0, 0.0, (0.0, -0.02, 0.0)) in shipped
+    assert spec["perturbation"]["gamma_loop_type"] == "casadi_newton"
 
 
 def test_perturbations_skip_anchors_already_done_and_write_whole_anchors(sweep, monkeypatch, tmp_path):
@@ -265,8 +268,9 @@ def test_perturbations_skip_anchors_already_done_and_write_whole_anchors(sweep, 
     monkeypatch.setattr(sweep, "save_nodes_of", lambda path, *_: saved.append(path))
     monkeypatch.setattr(sweep, "perturbation_reference_lengths", lambda *_: (8.3, 2.36))
     monkeypatch.setattr(sweep.aerodynamic_vsm, "body_centre_panel_axes", lambda _b: np.eye(3))
+    loops = []
     monkeypatch.setattr(sweep.aerodynamic_vsm, "frozen_perturbation_march",
-                        lambda _b, _s, points, **_: [{
+                        lambda _b, _s, points, **kw: loops.append(kw["gamma_loop_type"]) or [{
                             "d_alpha_deg": a, "d_beta_deg": b, "d_p_hat": r[0], "d_q_hat": r[1],
                             "d_r_hat": r[2], "alpha_deg": 8.0 + a, "beta_deg": b, "p_hat": r[0],
                             "q_hat": r[1], "r_hat": r[2], "v_a": 25.0, "va_world": np.ones(3),
@@ -274,11 +278,13 @@ def test_perturbations_skip_anchors_already_done_and_write_whole_anchors(sweep, 
                             "moment_world": np.ones(3), "force_body": np.ones(3),
                             "moment_body": np.ones(3), "gamma_converged": True, "av_stage": None,
                         } for a, b, r in points])
-    spec = {"perturbation": {"d_alpha_deg": [-1.0, 1.0, 1.0], "rates_hat": [0.05]}}
+    spec = {"perturbation": {"d_alpha_deg": [-1.0, 1.0, 1.0], "rates_hat": [0.05],
+                             "gamma_loop_type": "casadi_newton"}}
     assert sweep.perturbation_jobs(spec)[0] == (-1.0, 0.0, zero)
 
     assert sweep.solve_perturbations(object(), Case(), anchors, spec, tmp_path) == 1
     assert restored == ["c/00", "c/02"]
+    assert loops == ["casadi_newton"]  # sweep.perturbation.gamma_loop_type reaches the march
     assert saved == [ds.anchor_nodes_path(tmp_path, "c/00")]
     table = ds.load_perturbations(tmp_path)
     assert table.anchor.tolist().count("c/00") == len(sweep.perturbation_jobs(spec)) == 6

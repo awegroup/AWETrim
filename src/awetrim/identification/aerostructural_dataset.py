@@ -112,7 +112,11 @@ FRD axes at fixed ``|v_a|`` and the rates added to the trim's own:
 
 Every anchor also gets ``perturbation/<chain>/step_<n>/nodes.npz``
 (:func:`save_anchor_nodes`): its solved node cloud and masses, what the
-equivalent rotation onto a fixed body frame is fitted on.
+equivalent rotation onto a fixed body frame is fitted on. The masses are the
+sweep's ``system_file``'s, the same mass set its shapes were solved with, and
+are used as they are (no KCU swap); only the rate normalisation (``ref_span``,
+``ref_chord``) is taken from system.yaml's geometry. The shape is frozen per
+perturbation by design: no perturbation re-solves the structure.
 """
 
 from __future__ import annotations

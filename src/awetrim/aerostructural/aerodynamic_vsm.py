@@ -1421,16 +1421,26 @@ class AnchorInflow:
         )
 
 
-def _solver_about(solver, reference_point):
+def _solver_about(solver, reference_point, gamma_loop_type=None):
     """``solver``, or a shallow copy whose moment reference point is
     ``reference_point``: VSM takes the moments AND the bridle lines'
     rotational inflow about the solver's point (:func:`vsm_force_and_moment`),
-    so the two must be the body's."""
+    so the two must be the body's. ``gamma_loop_type`` (None: the solver's
+    own) selects VSM's circulation loop of the copy."""
     current = getattr(solver, "reference_point", None)
-    if current is None or np.allclose(np.asarray(current, dtype=float), reference_point):
+    moves = current is not None and not np.allclose(
+        np.asarray(current, dtype=float), reference_point
+    )
+    relooped = gamma_loop_type is not None and gamma_loop_type != getattr(
+        solver, "gamma_loop_type", None
+    )
+    if not (moves or relooped):
         return solver
     moved = copy.copy(solver)
-    moved.reference_point = np.asarray(reference_point, dtype=float).copy()
+    if moves:
+        moved.reference_point = np.asarray(reference_point, dtype=float).copy()
+    if relooped:
+        moved.gamma_loop_type = str(gamma_loop_type)
     return moved
 
 
@@ -1514,6 +1524,7 @@ def frozen_geometry_perturbation(
     gamma_trim: np.ndarray | None = None,
     reference_point: np.ndarray | None = None,
     speed: float | None = None,
+    gamma_loop_type: str | None = None,
 ) -> dict:
     """Loads of a TRIMMED body on its frozen shape at a perturbed inflow.
 
@@ -1535,7 +1546,11 @@ def frozen_geometry_perturbation(
       ``-omega x (r - r0)``;
     * the solver and the body both take r0 as their reference point
       (:func:`_solver_about`), so the moment is about the KCU and the bridle
-      lines see the same rotational inflow as the panels.
+      lines see the same rotational inflow as the panels;
+    * ``gamma_loop_type`` (None: the solver's own) selects VSM's circulation
+      loop for these solves, e.g. ``"casadi_newton"`` (exact-Jacobian Newton,
+      AV included), which converges near the stall where ``"anderson"``
+      limit-cycles; the solver passed is not modified.
 
     One VSM solve on the unchanged geometry (no re-trim, no structural
     re-solve), seeded with ``gamma_trim`` when given (attached-first cold
@@ -1554,7 +1569,7 @@ def frozen_geometry_perturbation(
     False instead of raising.
     """
     anchor = AnchorInflow.of(body_aero, body_axes, reference_point)
-    solver = _solver_about(solver, anchor.r0)
+    solver = _solver_about(solver, anchor.r0, gamma_loop_type)
     body = copy.deepcopy(body_aero)
     row, _ = _solve_perturbed(
         body, solver, anchor, (d_alpha_deg, d_beta_deg, tuple(rates_hat)), gamma_trim,
@@ -1572,6 +1587,7 @@ def frozen_perturbation_march(
     body_axes: np.ndarray | None = None,
     gamma_trim: np.ndarray | None = None,
     reference_point: np.ndarray | None = None,
+    gamma_loop_type: str | None = None,
 ) -> list[dict]:
     """:func:`frozen_geometry_perturbation` at many ``points``, in order.
 
@@ -1587,11 +1603,13 @@ def frozen_perturbation_march(
     (side slip marched outward), else from the zero-rate line at the same
     ``d_beta``, else from ``gamma_trim``.
 
+    ``gamma_loop_type``: as :func:`frozen_geometry_perturbation`.
+
     Returns one row per point, in the order given (see
     :func:`frozen_geometry_perturbation` for the keys).
     """
     anchor = AnchorInflow.of(body_aero, body_axes, reference_point)
-    solver = _solver_about(solver, anchor.r0)
+    solver = _solver_about(solver, anchor.r0, gamma_loop_type)
     accepts_seed = _accepts_seed(solver)
     body = copy.deepcopy(body_aero)
 

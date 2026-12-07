@@ -13,13 +13,20 @@
   KCU in the trim frame and in the anchor's FRD axes. A failed solve gives NaN rows.
 - `run_identification_sweep.py --perturbations [ANCHOR ...]` (wireframe; never part
   of a full run) solves the grid of the new `sweep.perturbation` block of
-  `identification.yaml` (72 points: alpha -10..25 deg, side slip to +-25 deg, each
-  rate +-0.05 / +-0.1, alpha x beta and beta x r_hat crosses) for every saved
+  `identification.yaml` (78 points: alpha -10..25 deg, side slip to +-25 deg, each
+  rate +-0.02 / +-0.05 / +-0.1, alpha x beta and beta x r_hat crosses) for every saved
   anchor into `sweep/perturbations.csv` (`aerostructural_dataset.perturbation_rows`,
   `load_perturbations`), and each anchor's node cloud and lumped masses into
   `sweep/perturbation/<chain>/step_<n>/nodes.npz` (`save_anchor_nodes` /
   `load_anchor_nodes`). Resumable per anchor. The rates are normalised with the
-  geometric span and area / span of `system.yaml` (`geometric_reference`).
+  geometric span and area / span of `system.yaml` (`geometric_reference`); the node
+  masses are the sweep's own `system_file`'s, used as they are. The shape is frozen
+  per perturbation by design (no structural re-solve).
+- `sweep.perturbation.gamma_loop_type` selects VSM's circulation loop for these solves
+  (`frozen_perturbation_march(..., gamma_loop_type=)`; absent: the case's own). The
+  LEI-V3 sets `casadi_newton`: on the 6 m/s powered anchor 3 of 78 points do not
+  converge against 18 with `anderson`, which limit-cycles near the stall; the two agree
+  to 1e-7 in attached flow, and the march takes about as long.
 
 ### Identification: the aerodynamic moments are kept
 

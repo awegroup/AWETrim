@@ -736,7 +736,8 @@ def solve_perturbations(driver, case, anchors, spec: dict, out: Path) -> int:
 
     Each anchor is restored and re-solved where it stands (:func:`restore_anchor`)
     for its trimmed body, then marched over :func:`perturbation_jobs`
-    (``aerodynamic_vsm.frozen_perturbation_march``). Resumable: an anchor
+    (``aerodynamic_vsm.frozen_perturbation_march``) with VSM's circulation
+    loop ``sweep.perturbation.gamma_loop_type`` (absent: the case's own). Resumable: an anchor
     already in perturbations.csv is skipped; its rows are written at once,
     after its nodes, so a killed run leaves no partial anchor. Runs on
     disjoint anchors may share ``out``. Returns the anchors solved.
@@ -748,6 +749,7 @@ def solve_perturbations(driver, case, anchors, spec: dict, out: Path) -> int:
     path = out / ds.PERTURBATIONS_FILE
     jobs = perturbation_jobs(spec)
     ref_lengths = perturbation_reference_lengths(case, spec)
+    gamma_loop_type = (spec.get("perturbation") or {}).get("gamma_loop_type")
     n_done = 0
     for anchor in anchors:
         with sweep_files_lock(out):
@@ -769,7 +771,7 @@ def solve_perturbations(driver, case, anchors, spec: dict, out: Path) -> int:
         axes = aerodynamic_vsm.body_centre_panel_axes(body)
         samples = aerodynamic_vsm.frozen_perturbation_march(
             body, prepared.vsm_solver, jobs, ref_lengths=ref_lengths, body_axes=axes,
-            gamma_trim=trim.get("gamma_distribution"),
+            gamma_trim=trim.get("gamma_distribution"), gamma_loop_type=gamma_loop_type,
         )
         rows = ds.perturbation_rows(row, samples, body_axes=axes, ref_lengths=ref_lengths)
         with sweep_files_lock(out):

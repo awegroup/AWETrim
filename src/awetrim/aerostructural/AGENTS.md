@@ -236,10 +236,14 @@ src/awetrim/aerostructural/
                                    the anchor's FRD; a failed solve gives NaN
                                    rows. The march walks lines of fixed
                                    (d_beta, rates) in alpha as the polar does,
-                                   side slip outward. Near the stall VSM's AV
-                                   solve can end in a post-stall limit cycle
-                                   (gamma_converged False, loads finite but
-                                   ~1-5 % off, moments more): filter on it.
+                                   side slip outward. gamma_loop_type picks
+                                   VSM's loop for them: anderson's AV solve
+                                   limit-cycles near the stall (LEI-V3 6 m/s
+                                   powered anchor: 18 of 78 points), Newton
+                                   (casadi_newton, the sweep's choice) 3 of 78;
+                                   a non-converged row (gamma_converged False)
+                                   has finite loads that are not a solution:
+                                   filter on it.
                                    body_centre_panel_axes: FRD axes of a body
   aerodynamic_bridle_line_drag.py  Bridle line aerodynamic drag (shared)
                                    (the KCU's bluff-body drag is NOT here: it
