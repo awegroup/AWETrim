@@ -43,6 +43,11 @@
   (trim alpha only), drove a 6-DOF spin at low alpha. With the derivatives, the 6-DOF
   steady-turn gain matches the ROM's (0.29-0.31 vs 0.28-0.33) and the kite settles after
   hard steering. `provenance.lateral_model` holds the model and its fit.
+- Longitudinal polynomials evaluated on the anchors' (u_p, u_s, v_a) support
+  (`input_support`, `InputSupport`, `provenance.input_support`). v_a is held to the
+  anchors' range at each u_p and u_s to the steering chains' range. The sweep flies
+  depowered anchors slowly, so the u_p x v_a terms were unknown off the chains, and at
+  depowered and fast (the reel-in) they turned the lift negative.
 - Rate tables held outside the angle-of-attack range of the rate rows
   (`rate_alpha_range`, `hold_rate_alpha`, `provenance.rate_alpha_hold_deg`). `fit_all`,
   `static_tables` and `rate_tables` take a subset of the coefficients.
