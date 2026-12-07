@@ -209,3 +209,92 @@ def test_turn_law_jobs_pair_every_anchor_and_add_gravity_states(sweep):
 
 def test_window_wind_keeps_the_component_along_the_tether(sweep):
     assert sweep.window_wind(5.0, 60.0, 0.0) * np.cos(np.radians(60.0)) == pytest.approx(5.0)
+
+
+PERTURBATION = {
+    "d_alpha_deg": [-10.0, 25.0, 1.0],
+    "d_beta_deg": [-25.0, -15.0, -8.0, -4.0, 4.0, 8.0, 15.0, 25.0],
+    "rates_hat": [-0.1, -0.05, 0.05, 0.1],
+    "alpha_beta": {"d_alpha_deg": [-6.0, 0.0, 6.0, 12.0], "d_beta_deg": [-15.0, -8.0, 8.0, 15.0]},
+    "beta_rate": {"d_beta_deg": [-8.0, 8.0], "d_r_hat": [-0.05, 0.05]},
+}
+
+
+def test_perturbation_jobs_are_the_configured_grids_without_repeats(sweep):
+    jobs = sweep.perturbation_jobs({"perturbation": PERTURBATION})
+    zero = (0.0, 0.0, 0.0)
+    assert len(jobs) == len(set(jobs)) == 72  # 36 alpha + 8 beta + 12 rates + 12 + 4 crosses
+    assert [j for j in jobs if j[1] == 0.0 and j[2] == zero] == [
+        (float(a), 0.0, zero) for a in range(-10, 26)
+    ]
+    assert (0.0, -25.0, zero) in jobs and (0.0, 4.0, zero) in jobs
+    assert (0.0, 0.0, (0.1, 0.0, 0.0)) in jobs and (0.0, 0.0, (0.0, -0.05, 0.0)) in jobs
+    assert (12.0, -15.0, zero) in jobs and (0.0, 8.0, (0.0, 0.0, -0.05)) in jobs
+    assert not any(sum(r != 0.0 for r in j[2]) > 1 for j in jobs)  # one rate at a time
+    from awetrim.identification.aerostructural_dataset import identification_settings
+
+    yaml_file = SCRIPT.parents[2] / "data" / "LEI-V3-KITE" / "identification.yaml"
+    _, spec = identification_settings(yaml_file, "sweep", "wireframe")
+    assert sweep.perturbation_jobs(spec) == jobs
+
+
+def test_perturbations_skip_anchors_already_done_and_write_whole_anchors(sweep, monkeypatch, tmp_path):
+    ds = sweep.ds
+    anchors = ["c/00", "c/01", "c/02"]
+    ds.append_rows(tmp_path / ds.TRIMS_FILE, [
+        {"anchor": a, "chain": "c", "wind_speed": 6.0, "power_tape_length": 1.5,
+         "steering_half_difference": 0.0, "rho": 1.225, "aoa_deg": 8.0, "converged": True}
+        for a in anchors
+    ])
+    ds.append_rows(tmp_path / ds.PERTURBATIONS_FILE, [{"anchor": "c/01", "d_alpha_deg": 0.0}])
+    restored, saved = [], []
+
+    class Body:
+        pass
+
+    def restore(_driver, _case, _spec, _out, anchor, _wind):
+        restored.append(anchor)
+        if anchor == "c/02":
+            return None  # a failed re-solve: skipped, nothing written
+        prepared = type("P", (), {"vsm_solver": object()})()
+        return prepared, {"converged": True}, {"results_aero": {"aoa_deg": 8.0, "gamma_distribution": None},
+                                                "body_aero": Body()}
+
+    zero = (0.0, 0.0, 0.0)
+    monkeypatch.setattr(sweep, "restore_anchor", restore)
+    monkeypatch.setattr(sweep, "save_nodes_of", lambda path, *_: saved.append(path))
+    monkeypatch.setattr(sweep, "perturbation_reference_lengths", lambda *_: (8.3, 2.36))
+    monkeypatch.setattr(sweep.aerodynamic_vsm, "body_centre_panel_axes", lambda _b: np.eye(3))
+    monkeypatch.setattr(sweep.aerodynamic_vsm, "frozen_perturbation_march",
+                        lambda _b, _s, points, **_: [{
+                            "d_alpha_deg": a, "d_beta_deg": b, "d_p_hat": r[0], "d_q_hat": r[1],
+                            "d_r_hat": r[2], "alpha_deg": 8.0 + a, "beta_deg": b, "p_hat": r[0],
+                            "q_hat": r[1], "r_hat": r[2], "v_a": 25.0, "va_world": np.ones(3),
+                            "omega_world": np.zeros(3), "force_world": np.ones(3),
+                            "moment_world": np.ones(3), "force_body": np.ones(3),
+                            "moment_body": np.ones(3), "gamma_converged": True, "av_stage": None,
+                        } for a, b, r in points])
+    spec = {"perturbation": {"d_alpha_deg": [-1.0, 1.0, 1.0], "rates_hat": [0.05]}}
+    assert sweep.perturbation_jobs(spec)[0] == (-1.0, 0.0, zero)
+
+    assert sweep.solve_perturbations(object(), Case(), anchors, spec, tmp_path) == 1
+    assert restored == ["c/00", "c/02"]
+    assert saved == [ds.anchor_nodes_path(tmp_path, "c/00")]
+    table = ds.load_perturbations(tmp_path)
+    assert table.anchor.tolist().count("c/00") == len(sweep.perturbation_jobs(spec)) == 6
+    # A second run finds every solved anchor done.
+    restored.clear()
+    assert sweep.solve_perturbations(object(), Case(), ["c/00", "c/01"], spec, tmp_path) == 0
+    assert restored == []
+
+
+def test_perturbation_anchors_are_the_converged_ones(sweep, tmp_path):
+    ds = sweep.ds
+    ds.append_rows(tmp_path / ds.TRIMS_FILE, [
+        {"anchor": "c/00", "converged": True}, {"anchor": "c/01", "converged": False},
+        {"anchor": "c/02", "converged": True},
+    ])
+    assert sweep.perturbation_anchors(tmp_path) == ["c/00", "c/02"]
+    assert sweep.perturbation_anchors(tmp_path, ["c/02"]) == ["c/02"]
+    with pytest.raises(SystemExit):
+        sweep.perturbation_anchors(tmp_path, ["c/01"])

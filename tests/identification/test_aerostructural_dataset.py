@@ -203,3 +203,72 @@ def test_a_polar_without_a_stall_has_no_onset():
     d_alpha = np.arange(-6.0, 12.0, 1.0)
     assert np.isnan(ds.stall_onset_increment(d_alpha, 1.0 + 0.05 * d_alpha))
     assert np.isnan(ds.stall_onset_increment(np.array([-1.0, 0.0]), np.array([1.0, 1.05])))
+
+
+def _perturbation(d_alpha, converged=True):
+    force = np.array([1.0, -2.0, 30.0]) * (1.0 + d_alpha)
+    moment = np.array([0.5, -4.0, 0.2]) * (1.0 + d_alpha)
+    axes = np.array([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])
+    nan3 = np.full(3, np.nan)
+    return {
+        "d_alpha_deg": d_alpha, "d_beta_deg": 4.0, "d_p_hat": 0.0, "d_q_hat": 0.0, "d_r_hat": 0.05,
+        "alpha_deg": 8.0 + d_alpha, "beta_deg": 4.0, "p_hat": 0.0, "q_hat": -0.004, "r_hat": 0.05,
+        "v_a": 25.0, "va_world": np.array([24.0, -1.0, 3.0]), "omega_world": np.array([0.0, -0.07, 0.3]),
+        "force_world": force if converged else nan3, "moment_world": moment if converged else nan3,
+        "force_body": axes @ force if converged else nan3,
+        "moment_body": axes @ moment if converged else nan3,
+        "gamma_converged": converged, "av_stage": None,
+    }
+
+
+def test_perturbation_rows_round_trip(tmp_path):
+    anchor = {"anchor": "w6.0_depower_1.10/08", "chain": "w6.0_depower_1.10", "wind_speed": 6.0,
+              "power_tape_length": 1.5, "steering_half_difference": 0.0, "rho": 1.225}
+    axes = np.array([[-0.99, 0.0, -0.14], [0.0, 1.0, 0.0], [0.14, 0.0, -0.99]])
+    samples = [_perturbation(0.0), _perturbation(2.0), _perturbation(3.0, converged=False)]
+    path = tmp_path / ds.PERTURBATIONS_FILE
+    rows = ds.perturbation_rows(anchor, samples, body_axes=axes, ref_lengths=(8.3, 2.36))
+    ds.append_rows(path, rows[:2])
+    ds.append_rows(path, rows[2:])
+    table = ds.load_perturbations(tmp_path)
+    assert len(table) == 3
+    assert table.anchor.tolist() == ["w6.0_depower_1.10/08"] * 3
+    assert table.d_alpha_deg.tolist() == [0.0, 2.0, 3.0]
+    assert table.r_hat.tolist() == [0.05] * 3 and table.d_r_hat.tolist() == [0.05] * 3
+    assert table.gamma_converged.tolist() == [True, True, False]
+    assert table.av_stage.tolist() == ["", "", ""]
+    assert (table.ref_span[0], table.ref_chord[0]) == (8.3, 2.36)
+    np.testing.assert_allclose(ds.vector(table, "force_aero")[1], [3.0, -6.0, 90.0])
+    np.testing.assert_allclose(ds.vector(table, "moment_body")[1], [-1.5, -12.0, -0.6])
+    np.testing.assert_allclose(ds.vector(table, "omega")[0], [0.0, -0.07, 0.3])
+    assert np.all(np.isnan(ds.vector(table, "force_body")[2]))
+    np.testing.assert_allclose(ds.body_axes_of(table), np.broadcast_to(axes, (3, 3, 3)))
+
+
+def test_anchor_nodes_round_trip_and_trim_frame(tmp_path):
+    path = ds.anchor_nodes_path(tmp_path, "w6.0_steering_1.40/03")
+    assert path == tmp_path / "perturbation" / "w6.0_steering_1.40" / "step_03" / "nodes.npz"
+    rng = np.random.default_rng(0)
+    positions = rng.normal(size=(38, 3))
+    masses = rng.uniform(0.1, 1.0, size=38)
+    c, s = np.cos(0.3), np.sin(0.3)
+    rotation = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+    r0 = np.array([0.0, 0.0, 0.2])
+    ds.save_anchor_nodes(path, positions=positions, masses=masses, attitude_rotation=rotation,
+                         reference_point=r0, body_axes=np.eye(3), kcu_index=0, kcu_mass=8.4,
+                         system_file="system.yaml")
+    nodes = ds.load_anchor_nodes(path)
+    np.testing.assert_array_equal(nodes["positions"], positions)
+    np.testing.assert_array_equal(nodes["masses"], masses)
+    np.testing.assert_array_equal(nodes["attitude_rotation"], rotation)
+    assert (nodes["kcu_index"], nodes["kcu_mass"], nodes["system_file"]) == (0, 8.4, "system.yaml")
+    for i in (0, 17):
+        np.testing.assert_allclose(nodes["positions_trim"][i], r0 + rotation @ (positions[i] - r0))
+
+
+def test_geometric_reference_is_span_and_mean_chord():
+    config = {"components": {"kites": [{"wing": {"structure": {
+        "projected_surface_area": 19.5902, "span": 8.3052}}}]}}
+    reference = ds.geometric_reference(config)
+    assert reference["span"] == 8.3052
+    assert reference["chord"] == pytest.approx(19.5902 / 8.3052)

@@ -351,6 +351,12 @@ src/awetrim/
                          dimensional, vectors as _x/_y/_z in the trim frame,
                          incl. the aero moment moment_aero_* about the KCU /
                          bridle point (NaN in files written before it);
+                         perturbations.csv (--perturbations: frozen-shape
+                         d_alpha / d_beta / d_rates_hat solves of every
+                         anchor, loads in the trim frame and the anchor's
+                         FRD) and each anchor's node cloud + masses
+                         (perturbation/<chain>/step_<n>/nodes.npz,
+                         structural frame, for the 6-DOF frame fit);
                          coefficient_tables -> CL/CD samples and the
                          theta_b / phi_a trim samples of paper App. D), tidy
                          dataset (aero_dataset.py, AS + EKF sources, shared schema),

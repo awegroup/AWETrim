@@ -69,6 +69,24 @@ sweep:
   # Every state is moved to that branch before its polar (the default; a chain
   # alone stays attached past the realistic stall). False only to compare.
   settle_on_down_branch: true
+  # Frozen-geometry perturbations of every saved anchor, for the 6-DOF force
+  # and moment tables (run_identification_sweep.py --perturbations; wireframe,
+  # never part of a full run). The shape and attitude of the anchor are kept,
+  # the inflow is turned in its centre-panel FRD axes at fixed |v_a|, and the
+  # rates are added to the trim's own; each line of fixed side slip and rates
+  # is marched in angle of attack up past the stall and back down, as the polar.
+  perturbation:
+    # Rates are normalised with b and c = S / b of this file (geometric).
+    reference_system_file: system.yaml
+    d_alpha_deg: [-10.0, 25.0, 1.0]      # [min, max, step], zero side slip and rates
+    d_beta_deg: [-25.0, -15.0, -8.0, -4.0, 4.0, 8.0, 15.0, 25.0]
+    rates_hat: [-0.1, -0.05, 0.05, 0.1]  # on p_hat, q_hat, r_hat, one at a time
+    alpha_beta:                          # cross grid
+      d_alpha_deg: [-6.0, 0.0, 6.0, 12.0]
+      d_beta_deg: [-15.0, -8.0, 8.0, 15.0]
+    beta_rate:                           # cross grid
+      d_beta_deg: [-8.0, 8.0]
+      d_r_hat: [-0.05, 0.05]
 
   fidelities:
     billow:

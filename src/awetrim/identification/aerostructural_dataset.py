@@ -73,6 +73,46 @@ read with NaN moments (:func:`load_sweep`).
     moment_aero_*            moment of force_aero_* about r0 [N m]
     gamma_converged          circulation solve converged
     av_stage                 attached / stalled / latched / empty
+
+``perturbations.csv`` (``--perturbations``), one row per frozen-geometry
+perturbation of an anchor (``aerodynamic_vsm.frozen_perturbation_march``):
+the anchor's shape and attitude frozen, the inflow turned in its centre-panel
+FRD axes at fixed ``|v_a|`` and the rates added to the trim's own:
+
+    anchor, chain            the anchor ("<chain>/<step>")
+    wind_speed, power_tape_length, steering_half_difference, rho
+                             the anchor's (as trims.csv; u_s is the fit's
+                             half-difference / steering_tape_per_unit_us)
+    v_a                      apparent wind speed [m/s], the anchor's
+    d_alpha_deg, d_beta_deg  increments of the FRD angle of attack and side
+                             slip [deg]
+    d_p_hat, d_q_hat, d_r_hat
+                             increments of the normalised rates
+    alpha_deg, beta_deg      absolute FRD angles of the air-relative kite
+                             velocity at the KCU [deg]: alpha = atan2(w, u),
+                             beta = asin(v / v_a), beta > 0 = relative wind
+                             from the right
+    p_hat, q_hat, r_hat      absolute normalised body rates (the trim's own
+                             plus the increment): b p / 2 v_a, c q / 2 v_a,
+                             b r / 2 v_a
+    ref_span, ref_chord      b and c of that normalisation [m] (geometric:
+                             system.yaml span and projected area / span)
+    va_*, omega_*            imposed freestream [m/s] and angular velocity
+                             [rad/s], trim frame
+    force_aero_*, moment_aero_*
+                             VSM total force (bridle-line drag included) and
+                             its moment about the KCU [N, N m], trim frame
+    force_body_*, moment_body_*
+                             the same in the anchor's FRD axes
+    body_x_*, body_y_*, body_z_*
+                             the anchor's centre-panel FRD axes in the trim
+                             frame (rows of the trim -> FRD rotation)
+    gamma_converged          circulation solve converged (and loads finite)
+    av_stage                 attached / stalled / latched / empty
+
+Every anchor also gets ``perturbation/<chain>/step_<n>/nodes.npz``
+(:func:`save_anchor_nodes`): its solved node cloud and masses, what the
+equivalent rotation onto a fixed body frame is fitted on.
 """
 
 from __future__ import annotations
@@ -85,6 +125,9 @@ import numpy as np
 
 TRIMS_FILE = "trims.csv"
 POLARS_FILE = "polars.csv"
+PERTURBATIONS_FILE = "perturbations.csv"
+PERTURBATION_DIR = "perturbation"
+NODES_FILE = "nodes.npz"
 FIDELITIES = ("billow", "wireframe")
 #: A polar is kept only if its 0 step re-solves the coupled trim's force to this
 #: relative accuracy (it re-solves the trim's own body from the trim's circulation).
@@ -207,6 +250,120 @@ def polar_rows(anchor: str, polar: Iterable[Mapping]) -> list[dict]:
         }
         for sample in polar
     ]
+
+
+def perturbation_rows(anchor: Mapping, perturbations: Iterable[Mapping], *,
+                      body_axes, ref_lengths) -> list[dict]:
+    """``perturbations.csv`` rows of one anchor.
+
+    ``anchor``: its ``anchor``, ``chain``, ``wind_speed``,
+    ``power_tape_length``, ``steering_half_difference`` and ``rho`` (a
+    trims.csv row will do). ``perturbations``: the rows of
+    ``aerodynamic_vsm.frozen_perturbation_march``. ``body_axes``: the
+    anchor's FRD rows in the trim frame; ``ref_lengths``: the ``(b, c)`` the
+    rates are normalised with.
+    """
+    axes = np.asarray(body_axes, dtype=float).reshape(3, 3)
+    span, chord = (float(v) for v in ref_lengths)
+    head = {
+        "anchor": str(anchor["anchor"]), "chain": str(anchor["chain"]),
+        "wind_speed": float(anchor["wind_speed"]),
+        "power_tape_length": float(anchor["power_tape_length"]),
+        "steering_half_difference": float(anchor["steering_half_difference"]),
+        "rho": float(anchor["rho"]),
+    }
+    rows = []
+    for sample in perturbations:
+        rows.append({
+            **head,
+            "v_a": float(sample["v_a"]),
+            **{k: float(sample[k]) for k in (
+                "d_alpha_deg", "d_beta_deg", "d_p_hat", "d_q_hat", "d_r_hat",
+                "alpha_deg", "beta_deg", "p_hat", "q_hat", "r_hat")},
+            "ref_span": span, "ref_chord": chord,
+            **vector_columns("va", sample["va_world"]),
+            **vector_columns("omega", sample["omega_world"]),
+            **vector_columns("force_aero", sample["force_world"]),
+            **vector_columns("moment_aero", sample["moment_world"]),
+            **vector_columns("force_body", sample["force_body"]),
+            **vector_columns("moment_body", sample["moment_body"]),
+            **vector_columns("body_x", axes[0]),
+            **vector_columns("body_y", axes[1]),
+            **vector_columns("body_z", axes[2]),
+            "gamma_converged": bool(sample["gamma_converged"]),
+            "av_stage": sample.get("av_stage") or "",
+        })
+    return rows
+
+
+def load_perturbations(folder):
+    """The ``perturbations.csv`` DataFrame of a sweep folder."""
+    import pandas as pd
+
+    return pd.read_csv(Path(folder) / PERTURBATIONS_FILE, keep_default_na=False,
+                       na_values=["nan", "NaN"])
+
+
+def body_axes_of(table) -> np.ndarray:
+    """``(n, 3, 3)`` FRD rows (trim frame) of a table with body_x/_y/_z columns."""
+    return np.stack([vector(table, f"body_{a}") for a in _AXES], axis=1)
+
+
+def anchor_nodes_path(folder, anchor: str) -> Path:
+    """``<folder>/perturbation/<chain>/step_<n>/nodes.npz`` of ``"<chain>/<n>"``."""
+    chain, step = str(anchor).rsplit("/", 1)
+    return Path(folder) / PERTURBATION_DIR / chain / f"step_{int(step):02d}" / NODES_FILE
+
+
+def save_anchor_nodes(path, *, positions, masses, attitude_rotation, reference_point,
+                      body_axes, kcu_index: int = 0, kcu_mass: float = float("nan"),
+                      system_file: str = "") -> Path:
+    """Write an anchor's node cloud for the equivalent-rotation fit.
+
+    ``positions`` (n, 3): the solved wireframe (wing + bridle + KCU) in the
+    STRUCTURAL frame (KA, KCU at the origin), as the structure solver holds
+    it; ``masses`` (n,): the solve's lumped masses, the KCU node carrying
+    ``kcu_mass`` (the system file's KCU, ``system_file``) plus its bridle
+    share. ``attitude_rotation`` (3, 3) maps the structural frame onto the
+    trim frame about ``reference_point`` (``x_trim = r0 + R (x - r0)``);
+    ``body_axes`` (3, 3): the anchor's centre-panel FRD rows in the trim frame
+    (of the aerodynamic mesh, as in perturbations.csv).
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        path,
+        positions=np.asarray(positions, dtype=float).reshape(-1, 3),
+        masses=np.asarray(masses, dtype=float).ravel(),
+        attitude_rotation=np.asarray(attitude_rotation, dtype=float).reshape(3, 3),
+        reference_point=np.asarray(reference_point, dtype=float).reshape(3),
+        body_axes=np.asarray(body_axes, dtype=float).reshape(3, 3),
+        kcu_index=np.int64(kcu_index),
+        kcu_mass=np.float64(kcu_mass),
+        system_file=np.str_(system_file),
+    )
+    return path
+
+
+def load_anchor_nodes(path) -> dict:
+    """The dict :func:`save_anchor_nodes` wrote (plain arrays and scalars),
+    plus ``positions_trim``, the cloud in the trim frame."""
+    with np.load(Path(path), allow_pickle=False) as data:
+        out = {key: data[key] for key in data.files}
+    out["kcu_index"] = int(out["kcu_index"])
+    out["kcu_mass"] = float(out["kcu_mass"])
+    out["system_file"] = str(out["system_file"])
+    r0, rotation = out["reference_point"], out["attitude_rotation"]
+    out["positions_trim"] = r0 + (out["positions"] - r0) @ rotation.T
+    return out
+
+
+def geometric_reference(system_config: Mapping) -> dict:
+    """``{area, span, chord}`` of a system.yaml (its first kite's wing):
+    the projected area and span it states, chord = area / span."""
+    wing = system_config["components"]["kites"][0]["wing"]["structure"]
+    area, span = float(wing["projected_surface_area"]), float(wing["span"])
+    return {"area": area, "span": span, "chord": area / span}
 
 
 def append_rows(path, rows: list[dict]) -> None:

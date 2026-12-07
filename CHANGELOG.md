@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Identification: frozen-geometry perturbations for 6-DOF tables
+
+- `aerodynamic_vsm.frozen_geometry_perturbation` / `frozen_perturbation_march`
+  solve a trimmed body on its frozen shape at a perturbed angle of attack, side slip
+  (`beta = asin(v / |v_a|)` of the air-relative kite velocity at the KCU in the
+  anchor's centre-panel FRD axes, `beta > 0` = slipping to starboard) and body
+  rates (`p_hat = b p / 2 v_a`, `q_hat = c q / 2 v_a`, `r_hat = b r / 2 v_a`, on top
+  of the anchor's own) at the anchor's `|v_a|`, with forces and moments about the
+  KCU in the trim frame and in the anchor's FRD axes. A failed solve gives NaN rows.
+- `run_identification_sweep.py --perturbations [ANCHOR ...]` (wireframe; never part
+  of a full run) solves the grid of the new `sweep.perturbation` block of
+  `identification.yaml` (72 points: alpha -10..25 deg, side slip to +-25 deg, each
+  rate +-0.05 / +-0.1, alpha x beta and beta x r_hat crosses) for every saved
+  anchor into `sweep/perturbations.csv` (`aerostructural_dataset.perturbation_rows`,
+  `load_perturbations`), and each anchor's node cloud and lumped masses into
+  `sweep/perturbation/<chain>/step_<n>/nodes.npz` (`save_anchor_nodes` /
+  `load_anchor_nodes`). Resumable per anchor. The rates are normalised with the
+  geometric span and area / span of `system.yaml` (`geometric_reference`).
+
 ### Identification: the aerodynamic moments are kept
 
 - `trims.csv` and `polars.csv` gain `moment_aero_x/_y/_z`: the moment of

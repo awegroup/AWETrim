@@ -222,6 +222,24 @@ src/awetrim/aerostructural/
                                    (VSM also uses the solver's point as the
                                    bridle lines' rotational-inflow r0: keep the
                                    two equal, both the KCU in every run).
+                                   frozen_geometry_perturbation /
+                                   frozen_perturbation_march: the 6-DOF
+                                   tables' solves. A trimmed body on its frozen
+                                   shape at (alpha0 + d_alpha, beta0 + d_beta)
+                                   of the air-relative kite velocity at the KCU
+                                   in the anchor's FRD axes (AnchorInflow;
+                                   beta > 0 = slipping to starboard), |v_a|
+                                   kept, the anchor's rates plus d(p,q,r)_hat x
+                                   2 v_a / (b, c, b) as rotational inflow about
+                                   the KCU; the solver is moved to the KCU too
+                                   (_solver_about). Loads in the trim frame and
+                                   the anchor's FRD; a failed solve gives NaN
+                                   rows. The march walks lines of fixed
+                                   (d_beta, rates) in alpha as the polar does,
+                                   side slip outward. Near the stall VSM's AV
+                                   solve can end in a post-stall limit cycle
+                                   (gamma_converged False, loads finite but
+                                   ~1-5 % off, moments more): filter on it.
                                    body_centre_panel_axes: FRD axes of a body
   aerodynamic_bridle_line_drag.py  Bridle line aerodynamic drag (shared)
                                    (the KCU's bluff-body drag is NOT here: it
