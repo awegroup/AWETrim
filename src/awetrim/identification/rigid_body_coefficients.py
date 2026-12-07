@@ -523,7 +523,7 @@ def static_tables(fits: Mapping[str, ap.PolynomialFit], axes: Mapping, regressor
     grids = np.meshgrid(*(np.asarray(axes[k]) for k in STATIC_AXES), indexing="ij")
     shape = grids[0].shape
     data = regressors.data(*grids)
-    return {name: fits[name].predict(data).reshape(shape) for name in COEFF_NAMES}
+    return {name: fits[name].predict(data).reshape(shape) for name in COEFF_NAMES if name in fits}
 
 
 def rate_tables(fits: Mapping[str, ap.PolynomialFit], axes: Mapping, regressors: Regressors) -> dict:
@@ -535,7 +535,7 @@ def rate_tables(fits: Mapping[str, ap.PolynomialFit], axes: Mapping, regressors:
     alpha, u_p, u_s, v_a = grids
     base = regressors.data(alpha, 0.0, u_p, u_s, v_a)
     out = {}
-    for name in COEFF_NAMES:
+    for name in (n for n in COEFF_NAMES if n in fits):
         c0 = fits[name].predict(base)
         for rate, key in zip(RATE_NAMES, RATE_INPUTS):
             unit = regressors.data(alpha, 0.0, u_p, u_s, v_a, **{key: 1.0})
@@ -986,16 +986,17 @@ def refit_terms(fit: ap.PolynomialFit, samples, target: str, regressors: Regress
 
 def fit_all(samples, regressors: Regressors, *, verbose: bool = False,
             selection_anchors_n: int | None = None, keep_anchors: Iterable[str] = (),
-            **kwargs) -> dict:
+            names: Iterable[str] = COEFF_NAMES, **kwargs) -> dict:
     """:func:`select_terms` of all six coefficients.
 
     With ``selection_anchors_n``, the terms are selected on a subset of whole
     anchors (:func:`selection_anchors`, evenly spread over every chain) and
     then refitted on ALL rows (:func:`refit_terms`): the selection's cost
     grows faster than the data, the final least-squares fit does not."""
+    names = tuple(names)
     if selection_anchors_n is None:
         return {name: select_terms(samples, name, regressors, verbose=verbose, **kwargs)
-                for name in COEFF_NAMES}
+                for name in names}
     subset = selection_anchors(samples, selection_anchors_n, keep=keep_anchors)
     sub = samples[samples.anchor.isin(subset)].reset_index(drop=True)
     if verbose:
@@ -1004,7 +1005,156 @@ def fit_all(samples, regressors: Regressors, *, verbose: bool = False,
     cv = {k: kwargs[k] for k in ("cv_folds", "cv_seed") if k in kwargs}
     return {name: refit_terms(select_terms(sub, name, regressors, verbose=verbose, **kwargs),
                               samples, name, regressors, **cv)
-            for name in COEFF_NAMES}
+            for name in names}
+
+
+# ──────────────────────────────────────────── lateral stability derivatives
+#: Inputs of the derivative (Malz-style) lateral model: linear stability
+#: derivatives plus the cubic curvature in side slip and steering. All odd
+#: under the mirror, so the model is mirror-symmetric by construction.
+LATERAL_DERIVATIVE_INPUTS = ("beta", "beta3", "p_hat", "r_hat", "u_s", "u_s3")
+#: Each linear derivative is scheduled linearly on u_p and alpha.
+LATERAL_SCHEDULES = ("1", "u_p", "alpha")
+PERTURBATION_COLUMNS = ("d_alpha_deg", "d_beta_deg", "d_p_hat", "d_q_hat", "d_r_hat")
+
+
+@dataclasses.dataclass
+class LateralDerivatives:
+    """CY, Cl, Cn as stability derivatives (Malz et al. 2019 style):
+    ``C = sum_k c_k x_k s_k`` over the inputs ``beta, beta^3, p_hat, r_hat,
+    u_s, u_s^3`` and the schedules ``1, u_p - u_p0, alpha - alpha0`` (the
+    cubic terms unscheduled). alpha and u_p are held at the range of the rows
+    the model was fitted on, and the rate derivatives' alpha at the range of
+    the rate rows: nothing is extrapolated."""
+
+    coefficients: dict
+    u_p0: float
+    alpha0: float
+    alpha_hold: tuple
+    rate_alpha_hold: tuple
+    u_p_hold: tuple
+
+    @staticmethod
+    def terms() -> list[tuple[str, str]]:
+        return [(i, s) for i in LATERAL_DERIVATIVE_INPUTS for s in LATERAL_SCHEDULES
+                if not (i in ("beta3", "u_s3") and s != "1")]
+
+    def design(self, alpha, beta, u_p, u_s, p_hat=0.0, r_hat=0.0) -> np.ndarray:
+        alpha, beta, u_p, u_s, p_hat, r_hat = np.broadcast_arrays(
+            *(np.asarray(v, dtype=float) for v in (alpha, beta, u_p, u_s, p_hat, r_hat)))
+        sched = {"1": np.ones_like(alpha),
+                 "u_p": np.clip(u_p, *self.u_p_hold) - self.u_p0,
+                 "alpha": np.clip(alpha, *self.alpha_hold) - self.alpha0}
+        sched_rate = dict(sched, alpha=np.clip(alpha, *self.rate_alpha_hold) - self.alpha0)
+        x = {"beta": beta, "beta3": beta**3, "p_hat": p_hat, "r_hat": r_hat,
+             "u_s": u_s, "u_s3": u_s**3}
+        cols = [x[i] * (sched_rate if i in ("p_hat", "r_hat") else sched)[s]
+                for i, s in self.terms()]
+        return np.stack([c.ravel() for c in cols], axis=1)
+
+    def predict(self, name, alpha, beta, u_p, u_s, p_hat=0.0, r_hat=0.0) -> np.ndarray:
+        shape = np.broadcast(*(np.asarray(v) for v in (alpha, beta, u_p, u_s, p_hat, r_hat))).shape
+        return (self.design(alpha, beta, u_p, u_s, p_hat, r_hat)
+                @ np.asarray(self.coefficients[name])).reshape(shape)
+
+    def as_dict(self) -> dict:
+        return {"model": "stability derivatives (Malz et al. 2019 style)",
+                "terms": [f"{i}*{s}" for i, s in self.terms()],
+                "u_p0": self.u_p0, "alpha0": self.alpha0,
+                "alpha_hold": list(self.alpha_hold), "rate_alpha_hold": list(self.rate_alpha_hold),
+                "u_p_hold": list(self.u_p_hold),
+                "coefficients": {k: [float(c) for c in v] for k, v in self.coefficients.items()}}
+
+
+def _rate_rows(samples):
+    cols = [c for c in ("d_p_hat", "d_q_hat", "d_r_hat") if c in samples]
+    if not cols:
+        return (samples[list(RATE_INPUTS)] != 0).any(axis=1)
+    return (samples[cols] != 0).any(axis=1)
+
+
+def rate_alpha_range(samples, quantiles=(0.02, 0.98)) -> tuple[float, float]:
+    """The angle-of-attack range [rad] the rate rows cover (quantiles, so a
+    few outliers do not stretch it): the rate tables and derivatives are held
+    outside it."""
+    alpha = samples.alpha[_rate_rows(samples)]
+    if alpha.empty:
+        alpha = samples.alpha
+    return float(alpha.quantile(quantiles[0])), float(alpha.quantile(quantiles[1]))
+
+
+def fit_lateral_derivatives(samples, *, u_p0: float, alpha0: float = np.deg2rad(6.5),
+                            max_d_alpha_deg: float = 6.0, max_rate: float = 0.1,
+                            trim_weight: float = 20.0) -> tuple[LateralDerivatives, dict]:
+    """:class:`LateralDerivatives` by least squares on the near-trim rows
+    (``|d_alpha| <= max_d_alpha_deg``, every side-slip line, single rates up to
+    ``max_rate``, no pitch rate) with their mirror images; the trims (all
+    perturbations zero, the steady turns that set the turn rate) weighted
+    ``trim_weight``. Without the perturbation columns every row enters."""
+    rows = samples
+    if all(c in samples for c in PERTURBATION_COLUMNS):
+        keep = ((samples.d_alpha_deg.abs() <= max_d_alpha_deg) & (samples.d_q_hat == 0)
+                & (samples.d_p_hat.abs() <= max_rate) & (samples.d_r_hat.abs() <= max_rate))
+        rows = samples[keep]
+        trim = (rows[list(PERTURBATION_COLUMNS)] == 0).all(axis=1).to_numpy()
+    else:
+        trim = np.zeros(len(rows), dtype=bool)
+    rows = rows.reset_index(drop=True)
+    lo, hi = rows.alpha.quantile(0.01), rows.alpha.quantile(0.99)
+    model = LateralDerivatives(
+        coefficients={}, u_p0=float(u_p0), alpha0=float(alpha0),
+        alpha_hold=(float(lo), float(hi)), rate_alpha_hold=rate_alpha_range(samples),
+        u_p_hold=(float(rows.u_p.min()), float(rows.u_p.max())))
+    a, b, up, us, p, r = (rows[k].to_numpy(dtype=float)
+                          for k in ("alpha", "beta", "u_p", "u_s", "p_hat", "r_hat"))
+    X = model.design(a, b, up, us, p, r)
+    Xm = model.design(a, -b, up, -us, -p, -r)
+    w = np.sqrt(np.where(trim, trim_weight, 1.0))
+    report = {"rows": int(len(rows)), "trim_rows": int(trim.sum()), "trim_weight": trim_weight}
+    for name in LATERAL:
+        y = rows[name].to_numpy(dtype=float)
+        A = np.vstack([X, Xm]) * np.concatenate([w, w])[:, None]
+        c, *_ = np.linalg.lstsq(A, np.concatenate([y, -y]) * np.concatenate([w, w]), rcond=None)
+        model.coefficients[name] = c
+        res = y - X @ c
+        report[name] = {"rmse": float(np.sqrt(np.mean(res**2))), "y_std": float(np.std(y)),
+                        "rmse_trims": float(np.sqrt(np.mean(res[trim]**2))) if trim.any() else None}
+    return model, report
+
+
+def lateral_derivative_tables(model: LateralDerivatives, axes: Mapping) -> tuple[dict, dict]:
+    """``(static, rates)``: CY, Cl, Cn of ``model`` on the ``STATIC_AXES``
+    grid and their p / q / r derivatives on the ``RATE_AXES`` grid (q zero:
+    no lateral term in the pitch rate), to replace the polynomial ones."""
+    g = np.meshgrid(*(np.asarray(axes[k], dtype=float) for k in STATIC_AXES), indexing="ij")
+    G = dict(zip(STATIC_AXES, g))
+    static = {name: model.predict(name, G["alpha"], G["beta"], G["u_p"], G["u_s"]) for name in LATERAL}
+    gr = np.meshgrid(*(np.asarray(axes[k], dtype=float) for k in RATE_AXES), indexing="ij")
+    R = dict(zip(RATE_AXES, gr))
+    rates = {}
+    for name in LATERAL:
+        rates[f"{name}_p"] = model.predict(name, R["alpha"], 0.0, R["u_p"], 0.0, p_hat=1.0)
+        rates[f"{name}_q"] = np.zeros(gr[0].shape)
+        rates[f"{name}_r"] = model.predict(name, R["alpha"], 0.0, R["u_p"], 0.0, r_hat=1.0)
+    return static, rates
+
+
+def hold_rate_alpha(rates: Mapping, axes: Mapping, alpha_range) -> dict:
+    """The rate tables with every value outside ``alpha_range`` [rad] set to
+    the value at the nearest end of it (linear in the table's alpha): the
+    rate rows cover only that range, and the polynomial alpha x rate terms
+    are not to be extrapolated."""
+    alpha = np.asarray(axes["alpha"], dtype=float)
+    lo, hi = alpha_range
+    out = {}
+    for key, values in rates.items():
+        v = np.moveaxis(np.array(values, dtype=float), RATE_AXES.index("alpha"), 0)
+        edge_lo = np.apply_along_axis(lambda col: np.interp(lo, alpha, col), 0, v)
+        edge_hi = np.apply_along_axis(lambda col: np.interp(hi, alpha, col), 0, v)
+        v[alpha < lo] = edge_lo
+        v[alpha > hi] = edge_hi
+        out[key] = np.moveaxis(v, 0, RATE_AXES.index("alpha"))
+    return out
 
 
 def derivatives_at(coeffs: Mapping, state: Mapping, step: Mapping | None = None) -> dict:

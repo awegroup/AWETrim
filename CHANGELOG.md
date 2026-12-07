@@ -31,6 +31,21 @@
   not. `0` selects on all anchors. Recorded as `provenance.term_selection`.
 - Runs on a perturbation stage still in progress (read only; `provenance.partial_sweep`,
   `anchors_included`); such a file is for trials only. Built from simulations only.
+- Lateral coefficients as stability derivatives (`--lateral-model derivatives`, the
+  default; `fit_lateral_derivatives`, `LateralDerivatives`, `lateral_derivative_tables`).
+  CY, Cl and Cn are linear in beta, p_hat, r_hat and u_s, plus beta^3 and u_s^3. Each
+  derivative is scheduled linearly on u_p and alpha (Malz et al. 2019 style), and alpha
+  and u_p are held at the fitted rows' range. The fit uses least squares on the
+  near-trim rows with their mirror images, and the trims are weighted 20x. The
+  polynomial lateral fit had the lower row error (Cn 0.003 vs 0.005), but between the
+  anchors it got wrong the derivative ratios that set the steady turn (Cn_us / Cn_r)
+  and the lateral modes. Its alpha x rate terms, fitted where the rate rows exist
+  (trim alpha only), drove a 6-DOF spin at low alpha. With the derivatives, the 6-DOF
+  steady-turn gain matches the ROM's (0.29-0.31 vs 0.28-0.33) and the kite settles after
+  hard steering. `provenance.lateral_model` holds the model and its fit.
+- Rate tables held outside the angle-of-attack range of the rate rows
+  (`rate_alpha_range`, `hold_rate_alpha`, `provenance.rate_alpha_hold_deg`). `fit_all`,
+  `static_tables` and `rate_tables` take a subset of the coefficients.
 - Perturbation extension stage (`run_identification_sweep.py --perturbation-extension`,
   `sweep.perturbation.extension.grids`, rows in `perturbations_extension.csv`): 168 more
   points per anchor where a hard turn takes the 6-DOF kite and the base set does not

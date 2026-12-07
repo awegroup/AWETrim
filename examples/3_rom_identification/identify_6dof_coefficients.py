@@ -77,7 +77,8 @@ def n_ribs(kite_dir: Path, spec: dict) -> int:
 
 def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str | None,
              min_improvement: float, verbose: bool, note: str = "",
-             selection_anchors: int | None = 120) -> tuple[dict, dict]:
+             selection_anchors: int | None = 120,
+             lateral_model: str = "derivatives") -> tuple[dict, dict]:
     kite_dir = ROOT / "data" / kite
     yaml_file = kite_dir / "identification.yaml"
     fidelity, spec = ds.identification_settings(yaml_file, "sweep", fidelity)
@@ -133,9 +134,11 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
     regressors = rb.Regressors(u_p0=trim_state["u_p"], v_a0=float(np.median(samples.v_a)))
     started = time.perf_counter()
     n_sel = selection_anchors if selection_anchors else None
+    names = (rb.COEFF_NAMES if lateral_model == "polynomial"
+             else tuple(n for n in rb.COEFF_NAMES if n not in rb.LATERAL))
     fits = rb.fit_all(samples, regressors, verbose=verbose,
                       min_relative_improvement=min_improvement,
-                      selection_anchors_n=n_sel, keep_anchors=[reference])
+                      selection_anchors_n=n_sel, keep_anchors=[reference], names=names)
     if n_sel is not None:
         print(f"terms selected on {min(n_sel, samples.anchor.nunique())}-anchor subset "
               f"(whole anchors, every chain), refitted on all rows", flush=True)
@@ -143,7 +146,22 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
 
     axes = rb.grid_axes(samples)
     static = rb.static_tables(fits, axes, regressors)
-    rates = rb.rate_tables(fits, axes, regressors)
+    # the rate rows exist only over this alpha range: no alpha x rate extrapolation
+    rate_alpha = rb.rate_alpha_range(samples)
+    rates = rb.hold_rate_alpha(rb.rate_tables(fits, axes, regressors), axes, rate_alpha)
+    lateral = None
+    if lateral_model == "derivatives":
+        # CY, Cl, Cn as stability derivatives (Malz-style): a flexible
+        # polynomial fits the rows better but gets the ratios that set the
+        # turn and the lateral modes wrong between the anchors, and extrapolates
+        lateral, lateral_report = rb.fit_lateral_derivatives(samples, u_p0=trim_state["u_p"],
+                                                             alpha0=trim_state["alpha"])
+        lat_static, lat_rates = rb.lateral_derivative_tables(lateral, axes)
+        static.update(lat_static)
+        rates.update(lat_rates)
+        print("lateral derivatives: " + ", ".join(
+            f"{n} RMSE {lateral_report[n]['rmse']:.4g} (trims {lateral_report[n]['rmse_trims']:.3g})"
+            for n in rb.LATERAL), flush=True)
     provenance = {
         "awetrim_commit": git_commit(),
         "sweep_config_sha256": rb.config_hash(spec),
@@ -157,6 +175,9 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
         "term_selection": ("all anchors" if not selection_anchors else
                            f"~{selection_anchors} whole anchors evenly spread over every chain "
                            "(incl. the reference); selected terms refitted on all rows"),
+        "lateral_model": ({**lateral.as_dict(), "fit": lateral_report} if lateral is not None
+                          else "polynomial (as the longitudinal coefficients)"),
+        "rate_alpha_hold_deg": [float(np.rad2deg(a)) for a in rate_alpha],
         "anchors_included": included,
         "anchors_missing": sorted(set(expected) - set(included)),
         "reference_anchor_full_sweep": ideal,
@@ -203,12 +224,16 @@ def main() -> None:
                         help="select the terms on about this many whole anchors (evenly "
                              "spread over every chain), then refit them on all rows; "
                              "0 = select on all anchors (slow: grows faster than the data)")
+    parser.add_argument("--lateral-model", choices=("derivatives", "polynomial"),
+                        default="derivatives",
+                        help="CY, Cl, Cn as stability derivatives (Malz-style, default) or "
+                             "selected polynomials like CX, CZ, Cm")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     coeffs, report = identify(args.kite, args.fidelity, args.sweep, args.reference_anchor,
                               args.min_improvement, args.verbose, args.note,
-                              args.selection_anchors)
+                              args.selection_anchors, args.lateral_model)
     fidelity = coeffs["provenance"]["fidelity"]
     out = args.out or (ROOT / "results" / args.kite / "identification" / fidelity / "rom_6dof"
                        / "kite_6dof_coeffs.json")

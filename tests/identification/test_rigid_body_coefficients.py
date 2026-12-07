@@ -264,6 +264,74 @@ def coeff_file():
     return coeffs, fits, regressors, axes
 
 
+def _lateral_samples(seed=1):
+    """Near-trim rows of a kite whose CY, Cl, Cn follow a known derivative model."""
+    rng = np.random.default_rng(seed)
+    n = 3000
+    t = pd.DataFrame({
+        "anchor": [f"a/{k % 20:02d}" for k in range(n)],
+        "alpha": np.deg2rad(rng.uniform(2.0, 12.0, n)), "beta": np.deg2rad(rng.uniform(-25, 25, n)),
+        "u_p": rng.uniform(1.4, 2.4, n), "u_s": rng.uniform(0.0, 0.35, n), "v_a": rng.uniform(18, 30, n),
+        "p_hat": rng.uniform(-0.1, 0.1, n), "q_hat": 0.0, "r_hat": rng.uniform(-0.1, 0.1, n),
+    })
+    for c in rb.PERTURBATION_COLUMNS:
+        t[c] = 0.0
+    t.loc[::2, "d_beta_deg"] = 4.0          # half the rows perturbed, half trims
+    return t
+
+
+def test_lateral_derivatives_recover_a_derivative_model_and_stay_mirror_symmetric():
+    t = _lateral_samples()
+    truth = rb.LateralDerivatives(coefficients={}, u_p0=1.5, alpha0=np.deg2rad(6.5),
+                                  alpha_hold=(-1.0, 1.0), rate_alpha_hold=(-1.0, 1.0), u_p_hold=(0.0, 9.0))
+    rng = np.random.default_rng(2)
+    n_terms = len(truth.terms())
+    for name in rb.LATERAL:
+        truth.coefficients[name] = rng.normal(scale=0.3, size=n_terms)
+        t[name] = truth.predict(name, t.alpha, t.beta, t.u_p, t.u_s, t.p_hat, t.r_hat)
+    model, report = rb.fit_lateral_derivatives(t, u_p0=1.5)
+    assert report["trim_rows"] == len(t) // 2
+    # inside the fitted range the model is the truth (the holds only bite outside it)
+    inside = (t.alpha > model.alpha_hold[0]) & (t.alpha < model.alpha_hold[1])
+    for name in rb.LATERAL:
+        pred = model.predict(name, t.alpha, t.beta, t.u_p, t.u_s, t.p_hat, t.r_hat)
+        assert np.max(np.abs(pred - t[name])[inside]) < 0.02 * np.std(t[name])
+        mirrored = model.predict(name, t.alpha, -t.beta, t.u_p, -t.u_s, -t.p_hat, -t.r_hat)
+        np.testing.assert_allclose(mirrored, -pred, atol=1e-12)
+
+
+def test_lateral_derivative_tables_hold_alpha_and_u_p_at_the_fitted_range():
+    t = _lateral_samples()
+    for name in rb.LATERAL:
+        t[name] = 0.3 * t.beta - 0.5 * t.p_hat * (1 + 4 * (t.alpha - 0.1)) + 0.2 * t.u_s
+    model, _ = rb.fit_lateral_derivatives(t, u_p0=1.5)
+    axes = {"alpha": np.deg2rad(np.arange(-10.0, 31.0, 1.0)), "beta": np.deg2rad([-25.0, 0.0, 25.0]),
+            "u_p": np.array([1.0, 1.5, 2.6]), "u_s": np.array([-0.35, 0.0, 0.35]), "v_a": np.array([15.0, 30.0])}
+    static, rates = rb.lateral_derivative_tables(model, axes)
+    assert static["Cl"].shape == (41, 3, 3, 3, 2) and rates["Cl_p"].shape == (41, 3, 3, 2)
+    assert np.all(rates["Cn_q"] == 0.0)
+    a = axes["alpha"]
+    below = a < model.rate_alpha_hold[0]
+    np.testing.assert_allclose(rates["Cl_p"][below], rates["Cl_p"][below][:1].repeat(below.sum(), 0))
+    A, B, S = np.meshgrid(a, axes["beta"], axes["u_s"], indexing="ij")   # u_p 1.0 is held at the fitted minimum
+    at_hold = model.predict("CY", A, B, model.u_p_hold[0], S)
+    np.testing.assert_allclose(static["CY"][:, :, 0, :, 0], at_hold, atol=1e-12)
+    assert model.u_p_hold[0] > 1.0
+    np.testing.assert_allclose(static["Cl"][:, 1, :, 1], 0.0, atol=1e-12)    # beta 0, u_s 0: zero
+
+
+def test_hold_rate_alpha_keeps_the_edge_values_outside_the_range():
+    axes = {"alpha": np.deg2rad(np.arange(0.0, 21.0, 2.0)), "u_p": [1.5], "u_s": [0.0], "v_a": [20.0]}
+    a = np.asarray(axes["alpha"])
+    rates = {"Cl_p": (-0.5 - 3.0 * a).reshape(-1, 1, 1, 1)}
+    held = rb.hold_rate_alpha(rates, axes, (np.deg2rad(5.0), np.deg2rad(13.0)))["Cl_p"].ravel()
+    lo, hi = -0.5 - 3.0 * np.deg2rad(5.0), -0.5 - 3.0 * np.deg2rad(13.0)
+    np.testing.assert_allclose(held[a < np.deg2rad(5.0)], lo)
+    np.testing.assert_allclose(held[a > np.deg2rad(13.0)], hi)
+    inside = (a > np.deg2rad(5.0)) & (a < np.deg2rad(13.0))
+    np.testing.assert_allclose(held[inside], (-0.5 - 3.0 * a)[inside])
+
+
 def test_file_round_trips_and_reproduces_its_check_points(coeff_file, tmp_path):
     coeffs, *_ = coeff_file
     path = rb.write_coefficient_file(tmp_path / "kite_6dof_coeffs.json", coeffs)
