@@ -145,10 +145,13 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
     print(f"selection {time.perf_counter() - started:.0f} s", flush=True)
 
     axes = rb.grid_axes(samples)
-    static = rb.static_tables(fits, axes, regressors)
+    # the polynomials only where the anchors are in (u_p, u_s, v_a): the sweep
+    # moves them together (depowered = slow), the u_p x v_a terms are unknown off it
+    support = rb.input_support(samples)
+    static = rb.static_tables(fits, axes, regressors, support)
     # the rate rows exist only over this alpha range: no alpha x rate extrapolation
     rate_alpha = rb.rate_alpha_range(samples)
-    rates = rb.hold_rate_alpha(rb.rate_tables(fits, axes, regressors), axes, rate_alpha)
+    rates = rb.hold_rate_alpha(rb.rate_tables(fits, axes, regressors, support), axes, rate_alpha)
     lateral = None
     if lateral_model == "derivatives":
         # CY, Cl, Cn as stability derivatives (Malz-style): a flexible
@@ -178,6 +181,7 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
         "lateral_model": ({**lateral.as_dict(), "fit": lateral_report} if lateral is not None
                           else "polynomial (as the longitudinal coefficients)"),
         "rate_alpha_hold_deg": [float(np.rad2deg(a)) for a in rate_alpha],
+        "input_support": support.as_dict(),
         "anchors_included": included,
         "anchors_missing": sorted(set(expected) - set(included)),
         "reference_anchor_full_sweep": ideal,

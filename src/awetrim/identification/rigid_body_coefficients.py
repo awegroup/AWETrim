@@ -518,21 +518,77 @@ def grid_axes(samples, *, alpha_step_deg: float = 1.0, beta_deg=(-25, -15, -8, -
     }
 
 
-def static_tables(fits: Mapping[str, ap.PolynomialFit], axes: Mapping, regressors: Regressors) -> dict:
-    """The selected models at zero rates on the ``STATIC_AXES`` grid."""
+@dataclasses.dataclass
+class InputSupport:
+    """Where the anchors lie in (u_p, u_s, v_a): the anchors' apparent wind
+    range and the steering chains' |u_s| range, each piecewise linear in u_p.
+    The sweep moves these inputs together (a depowered anchor flies slowly),
+    so a polynomial's u_p x v_a or u_p x u_s terms are only known on that
+    support. The tables evaluate the fits there, holding v_a and u_s at its
+    edge: depowered at 20 m/s is NOT extrapolated (it turned the lift
+    negative)."""
+
+    u_p: np.ndarray
+    v_a_lo: np.ndarray
+    v_a_hi: np.ndarray
+    u_s_tapes: np.ndarray
+    u_s_max: np.ndarray
+
+    def clamp(self, u_p, u_s, v_a):
+        u_p = np.asarray(u_p, dtype=float)
+        m = np.interp(u_p, self.u_s_tapes, self.u_s_max)
+        lo, hi = np.interp(u_p, self.u_p, self.v_a_lo), np.interp(u_p, self.u_p, self.v_a_hi)
+        return np.clip(u_s, -m, m), np.clip(v_a, lo, hi)
+
+    def as_dict(self) -> dict:
+        return {"u_p": self.u_p.tolist(), "v_a_lo": self.v_a_lo.tolist(), "v_a_hi": self.v_a_hi.tolist(),
+                "u_s_tapes": self.u_s_tapes.tolist(), "u_s_max": self.u_s_max.tolist()}
+
+
+def input_support(samples, *, u_p_step: float = 0.05, window: float = 0.1) -> InputSupport:
+    """:class:`InputSupport` of the samples' anchors (their median v_a and
+    |u_s|). v_a: per u_p (rounded to ``u_p_step``) the anchors' range, widened
+    to the extremes within ``+-window`` so a tape with fewer anchors does not
+    notch it. u_s: the largest |u_s| of the anchors at each tape that has a
+    steered anchor (between tapes linear, beyond the outermost held)."""
+    per = samples.groupby("anchor").agg(u_p=("u_p", "median"), u_s=("u_s", "median"), v_a=("v_a", "median"))
+    per["u_s"] = per.u_s.abs()
+    per["tape"] = np.round(per.u_p / u_p_step) * u_p_step
+    tapes = np.sort(per.tape.unique())
+    lo = np.array([per.v_a[(per.tape - t).abs() <= window + 1e-9].min() for t in tapes])
+    hi = np.array([per.v_a[(per.tape - t).abs() <= window + 1e-9].max() for t in tapes])
+    steered = per[per.u_s > 1e-6].groupby("tape").u_s.max()
+    if steered.empty:
+        u_s_tapes, u_s_max = np.array([float(tapes[0])]), np.array([0.0])
+    else:
+        u_s_tapes, u_s_max = steered.index.to_numpy(dtype=float), steered.to_numpy(dtype=float)
+    return InputSupport(tapes.astype(float), lo, hi, u_s_tapes, u_s_max)
+
+
+def static_tables(fits: Mapping[str, ap.PolynomialFit], axes: Mapping, regressors: Regressors,
+                  support: InputSupport | None = None) -> dict:
+    """The selected models at zero rates on the ``STATIC_AXES`` grid (with
+    ``support``: u_s and v_a held on it, see :class:`InputSupport`)."""
     grids = np.meshgrid(*(np.asarray(axes[k]) for k in STATIC_AXES), indexing="ij")
     shape = grids[0].shape
-    data = regressors.data(*grids)
+    alpha, beta, u_p, u_s, v_a = grids
+    if support is not None:
+        u_s, v_a = support.clamp(u_p, u_s, v_a)
+    data = regressors.data(alpha, beta, u_p, u_s, v_a)
     return {name: fits[name].predict(data).reshape(shape) for name in COEFF_NAMES if name in fits}
 
 
-def rate_tables(fits: Mapping[str, ap.PolynomialFit], axes: Mapping, regressors: Regressors) -> dict:
+def rate_tables(fits: Mapping[str, ap.PolynomialFit], axes: Mapping, regressors: Regressors,
+                support: InputSupport | None = None) -> dict:
     """``dC/dk_hat`` on the ``RATE_AXES`` grid, keyed ``"<C>_<k>"``: the
     models are linear in each rate and their rate terms carry no beta, so it
-    is ``C(k_hat = 1) - C(0)`` at beta = 0."""
+    is ``C(k_hat = 1) - C(0)`` at beta = 0 (``support``: as
+    :func:`static_tables`)."""
     grids = np.meshgrid(*(np.asarray(axes[k]) for k in RATE_AXES), indexing="ij")
     shape = grids[0].shape
     alpha, u_p, u_s, v_a = grids
+    if support is not None:
+        u_s, v_a = support.clamp(u_p, u_s, v_a)
     base = regressors.data(alpha, 0.0, u_p, u_s, v_a)
     out = {}
     for name in (n for n in COEFF_NAMES if n in fits):

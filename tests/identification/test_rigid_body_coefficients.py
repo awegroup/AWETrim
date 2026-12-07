@@ -320,6 +320,31 @@ def test_lateral_derivative_tables_hold_alpha_and_u_p_at_the_fitted_range():
     np.testing.assert_allclose(static["Cl"][:, 1, :, 1], 0.0, atol=1e-12)    # beta 0, u_s 0: zero
 
 
+def test_input_support_holds_v_a_and_u_s_where_the_anchors_are():
+    rows = []
+    for k, u_p in enumerate(np.arange(1.1, 2.61, 0.05)):        # depower chain: slower when depowered
+        rows.append({"anchor": f"d/{k:02d}", "u_p": u_p, "u_s": 0.0, "v_a": 30.0 - 10.0 * (u_p - 1.1)})
+    for k, u_s in enumerate((0.1, 0.2, 0.3)):                   # steering chains at 1.5 and 2.0
+        rows.append({"anchor": f"s15/{k}", "u_p": 1.5, "u_s": u_s, "v_a": 25.0 - 5 * u_s})
+        rows.append({"anchor": f"s20/{k}", "u_p": 2.0, "u_s": u_s / 2, "v_a": 20.0})
+    support = rb.input_support(pd.DataFrame(rows))
+    u_s, v_a = support.clamp(np.array([2.5, 1.5, 1.75, 2.6]), np.array([0.3, -0.35, 0.3, 0.3]),
+                             np.array([25.0, 40.0, 5.0, 15.0]))
+    assert v_a[0] == pytest.approx(16.0 + 0.0, abs=1.01)             # 2.5: anchors 15-17 m/s, 25 held down
+    assert v_a[1] == pytest.approx(27.0, abs=0.6) and v_a[2] > 20.0  # 40 held to the fastest, 5 up to the slowest
+    assert u_s[1] == pytest.approx(-0.3) and u_s[2] == pytest.approx(0.225)   # interpolated between the tapes
+    assert u_s[3] == pytest.approx(0.15)                             # beyond the last steered tape: held
+    grid = {"alpha": np.deg2rad([0.0, 10.0]), "beta": [0.0], "u_p": [1.5, 2.5], "u_s": [0.0], "v_a": [10.0, 40.0]}
+
+    class Fit:                                                       # C = v_a: shows where v_a is held
+        def predict(self, data):
+            return data["v_a"] * 10.0 + 22.0
+    reg = rb.Regressors(u_p0=1.5, v_a0=22.0)
+    table = rb.static_tables({"CZ": Fit()}, grid, reg, support)["CZ"]
+    assert table[0, 0, 1, 0, 1] == pytest.approx(support.clamp(2.5, 0.0, 40.0)[1])
+    assert table[0, 0, 0, 0, 0] == pytest.approx(support.clamp(1.5, 0.0, 10.0)[1])
+
+
 def test_hold_rate_alpha_keeps_the_edge_values_outside_the_range():
     axes = {"alpha": np.deg2rad(np.arange(0.0, 21.0, 2.0)), "u_p": [1.5], "u_s": [0.0], "v_a": [20.0]}
     a = np.asarray(axes["alpha"])
