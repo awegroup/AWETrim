@@ -689,6 +689,32 @@ def rigid_body_block(reference: AnchorCloud, *, wing_nodes, system_config: Mappi
     }
 
 
+def _wing_mass(system_config: Mapping) -> float:
+    from awetrim.utils.system_config import get_kite
+
+    return float(((get_kite(system_config).get("wing") or {}).get("structure") or {}).get("mass"))
+
+
+def remass_cloud(reference: AnchorCloud, *, wing_nodes, from_config: Mapping,
+                 to_config: Mapping) -> AnchorCloud:
+    """The reference cloud with the masses of another system file, on the
+    same shape: the KCU node takes the other file's KCU mass (turbine
+    included, ``get_kcu_mass``) plus the share of the bridle the node already
+    carried, the wing nodes are scaled by the ratio of the wing masses, the
+    bridle nodes stay. For a mass variant of a coefficient file whose
+    aerodynamics (shapes) come from the sweep's file: the sweep runs without
+    gravity, so the KCU's mass barely sets the wing's shape (A2: trim alpha
+    +0.07 deg at the powered anchor with system.yaml's 8.4 kg KCU)."""
+    from awetrim.utils.system_config import get_kcu_mass
+
+    m = np.array(reference.masses, dtype=float)
+    wing = np.asarray(wing_nodes, dtype=int)
+    kcu = reference.kcu_index
+    m[kcu] += float(get_kcu_mass(to_config)) - float(get_kcu_mass(from_config))
+    m[wing] *= _wing_mass(to_config) / _wing_mass(from_config)
+    return dataclasses.replace(reference, masses=m)
+
+
 # ───────────────────────────────────────────────────────── reference evaluator
 def _bracket(axis, x):
     """Lower index, weight in [0, 1] and clamped flag (binary search)."""

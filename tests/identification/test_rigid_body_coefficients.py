@@ -345,6 +345,30 @@ def test_input_support_holds_v_a_and_u_s_where_the_anchors_are():
     assert table[0, 0, 0, 0, 0] == pytest.approx(support.clamp(1.5, 0.0, 10.0)[1])
 
 
+def test_remass_cloud_swaps_the_kcu_and_wing_masses_on_the_same_shape():
+    from pathlib import Path
+
+    import yaml
+    from awetrim.utils.system_config import get_kcu_mass
+
+    data = Path(__file__).resolve().parents[2] / "data" / "LEI-V3-KITE"
+    flown = yaml.safe_load((data / "system_flown_2019.yaml").read_text(encoding="utf-8"))
+    light = yaml.safe_load((data / "system.yaml").read_text(encoding="utf-8"))
+    positions, masses = _cloud(2)
+    masses = np.array(masses, dtype=float)
+    masses[0] = get_kcu_mass(flown) + 0.1           # the KCU node carries a little bridle too
+    cloud = rb.AnchorCloud("a/01", positions, masses, np.eye(3))
+    wing = np.arange(1, 4)
+    same = rb.remass_cloud(cloud, wing_nodes=wing, from_config=flown, to_config=flown)
+    np.testing.assert_allclose(same.masses, cloud.masses)
+    lighter = rb.remass_cloud(cloud, wing_nodes=wing, from_config=flown, to_config=light)
+    assert lighter.masses[0] == pytest.approx(get_kcu_mass(light) + 0.1)
+    np.testing.assert_allclose(lighter.masses[wing], masses[wing] * 11.0 / 14.2)
+    rest = np.setdiff1d(np.arange(len(masses)), np.append(wing, 0))
+    np.testing.assert_allclose(lighter.masses[rest], masses[rest])
+    np.testing.assert_allclose(lighter.positions, cloud.positions)
+
+
 def test_hold_rate_alpha_keeps_the_edge_values_outside_the_range():
     axes = {"alpha": np.deg2rad(np.arange(0.0, 21.0, 2.0)), "u_p": [1.5], "u_s": [0.0], "v_a": [20.0]}
     a = np.asarray(axes["alpha"])
