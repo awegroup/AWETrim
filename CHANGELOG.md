@@ -43,6 +43,11 @@
   (trim alpha only), drove a 6-DOF spin at low alpha. With the derivatives, the 6-DOF
   steady-turn gain matches the ROM's (0.29-0.31 vs 0.28-0.33) and the kite settles after
   hard steering. `provenance.lateral_model` holds the model and its fit.
+- Mass variants (`examples/3_rom_identification/remass_6dof_coefficients.py`,
+  `remass_cloud`). The aerodynamic tables are kept, and the rigid body comes from
+  another system file, e.g. system.yaml's 8.4 kg KCU: 19.2 kg, CoM 5.2 m above the
+  bridle point, against 35.6 kg and 3.6 m. The reference points stay put, and
+  `provenance.rigid_body_variant` records the change.
 - Longitudinal polynomials evaluated on the anchors' (u_p, u_s, v_a) support
   (`input_support`, `InputSupport`, `provenance.input_support`). v_a is held to the
   anchors' range at each u_p and u_s to the steering chains' range. The sweep flies
