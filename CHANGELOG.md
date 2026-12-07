@@ -31,6 +31,13 @@
   not. `0` selects on all anchors. Recorded as `provenance.term_selection`.
 - Runs on a perturbation stage still in progress (read only; `provenance.partial_sweep`,
   `anchors_included`); such a file is for trials only. Built from simulations only.
+- Perturbation extension stage (`run_identification_sweep.py --perturbation-extension`,
+  `sweep.perturbation.extension.grids`, rows in `perturbations_extension.csv`): 168 more
+  points per anchor where a hard turn takes the 6-DOF kite and the base set does not
+  reach. Rates at alpha offsets of -8 to +12 deg, rates of 0.2 and 0.3, rates with side
+  slip to 25 deg, roll and yaw rate together, and a wider alpha-beta cross grid. Each
+  grid is a full cross product, and points of the base set are left out. Resumable per
+  anchor. `load_samples` appends the extension rows of the anchors it keeps.
 
 ### Identification: frozen-geometry perturbations for 6-DOF tables
 

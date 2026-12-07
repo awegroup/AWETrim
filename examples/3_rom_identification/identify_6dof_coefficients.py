@@ -57,7 +57,7 @@ from awetrim.identification import rigid_body_coefficients as rb
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_identification_sweep import perturbation_jobs
+from run_identification_sweep import perturbation_extension_jobs, perturbation_jobs
 
 
 def git_commit() -> str:
@@ -94,7 +94,8 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
     per_unit = float(fit_spec.get("steering_tape_per_unit_us", rb.STEERING_TAPE_PER_UNIT_US))
 
     trims = pd.read_csv(sweep / ds.TRIMS_FILE)
-    rows = rb.load_samples(sweep, expected_rows=len(perturbation_jobs(spec)))
+    rows = rb.load_samples(sweep, expected_rows=len(perturbation_jobs(spec)),
+                           extension_rows=len(perturbation_extension_jobs(spec)))
     if rows.empty:
         raise SystemExit(f"no complete anchor in {sweep / ds.PERTURBATIONS_FILE}")
     clouds = rb.load_clouds(sweep, sorted(set(rows.anchor)))

@@ -241,6 +241,30 @@ def test_perturbation_jobs_are_the_configured_grids_without_repeats(sweep):
     assert spec["perturbation"]["gamma_loop_type"] == "casadi_newton"
 
 
+def test_extension_jobs_are_the_grids_cross_products_minus_the_base_set(sweep):
+    spec = {"perturbation": {**PERTURBATION, "extension": {"grids": [
+        {"d_alpha_deg": [-4.0, 0.0, 4.0], "d_p_hat": [-0.1, 0.2]},   # (0, p -0.1) is in the base set
+        {"d_beta_deg": [-8.0, 8.0], "d_r_hat": [-0.05, 0.1]},        # (+-8, r -0.05) are too
+        {"d_p_hat": [0.1], "d_r_hat": [0.1]},
+    ]}}}
+    jobs = sweep.perturbation_extension_jobs(spec)
+    base = set(sweep.perturbation_jobs(spec))
+    assert not set(jobs) & base and len(jobs) == len(set(jobs)) == 5 + 2 + 1
+    assert (4.0, 0.0, (0.2, 0.0, 0.0)) in jobs and (0.0, 0.0, (0.2, 0.0, 0.0)) in jobs
+    assert (0.0, 8.0, (0.0, 0.0, 0.1)) in jobs and (0.0, 0.0, (0.1, 0.0, 0.1)) in jobs
+    with pytest.raises(SystemExit):
+        sweep.perturbation_extension_jobs({"perturbation": {"extension": {"grids": [{"d_x": [1.0]}]}}})
+    from awetrim.identification.aerostructural_dataset import identification_settings
+
+    yaml_file = SCRIPT.parents[2] / "data" / "LEI-V3-KITE" / "identification.yaml"
+    _, shipped = identification_settings(yaml_file, "sweep", "wireframe")
+    ext = sweep.perturbation_extension_jobs(shipped)
+    assert len(ext) == 168 and not set(ext) & set(sweep.perturbation_jobs(shipped))
+    assert min(j[0] for j in ext if j[2][0]) == -8.0 and max(abs(j[2][2]) for j in ext) == 0.3
+    assert any(j[1] == 25.0 and j[2][0] for j in ext)            # roll rate with side slip
+    assert any(j[2][0] and j[2][2] for j in ext)                 # roll and yaw rate together
+
+
 def test_perturbations_skip_anchors_already_done_and_write_whole_anchors(sweep, monkeypatch, tmp_path):
     ds = sweep.ds
     anchors = ["c/00", "c/01", "c/02"]

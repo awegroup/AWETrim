@@ -130,6 +130,8 @@ import numpy as np
 TRIMS_FILE = "trims.csv"
 POLARS_FILE = "polars.csv"
 PERTURBATIONS_FILE = "perturbations.csv"
+#: the extension stage's rows (sweep.perturbation.extension), same columns
+PERTURBATIONS_EXTENSION_FILE = "perturbations_extension.csv"
 PERTURBATION_DIR = "perturbation"
 NODES_FILE = "nodes.npz"
 FIDELITIES = ("billow", "wireframe")

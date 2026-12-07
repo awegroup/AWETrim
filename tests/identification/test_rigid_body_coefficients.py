@@ -185,6 +185,18 @@ def test_load_samples_drops_a_partial_last_anchor(tmp_path):
     assert set(table.anchor) == {"c/00"}
 
 
+def test_load_samples_appends_whole_extension_anchors_of_kept_anchors(tmp_path):
+    ds.append_rows(tmp_path / ds.PERTURBATIONS_FILE,
+                   [_row(anchor=a, d_alpha_deg=float(k)) for a in ("c/00", "c/01") for k in range(3)])
+    ext = [_row(anchor="c/00", d_beta_deg=float(k)) for k in (1, 2)]      # complete
+    ext += [_row(anchor="c/01", d_beta_deg=1.0)]                           # partial: dropped
+    ext += [_row(anchor="c/09", d_beta_deg=float(k)) for k in (1, 2)]     # no base rows: dropped
+    ds.append_rows(tmp_path / ds.PERTURBATIONS_EXTENSION_FILE, ext)
+    table = rb.load_samples(tmp_path, expected_rows=3, extension_rows=2)
+    assert table.anchor.value_counts().to_dict() == {"c/00": 5, "c/01": 3}
+    assert rb.load_samples(tmp_path, expected_rows=3).anchor.value_counts().to_dict() == {"c/00": 5, "c/01": 4}
+
+
 def test_positive_steering_half_difference_is_positive_u_s():
     assert rb.steering_input(0.14) == pytest.approx(0.1)
     assert rb.steering_input(-0.07, per_unit=1.4) == pytest.approx(-0.05)
