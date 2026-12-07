@@ -689,6 +689,29 @@ def rigid_body_block(reference: AnchorCloud, *, wing_nodes, system_config: Mappi
     }
 
 
+def wing_alpha_block(samples, trims, *, u_p_step: float = 0.05) -> dict:
+    """``reference.wing_alpha``: the offset between the tables' alpha (the
+    rigid body's, at the angle reference point, in the fixed frame of the
+    powered trim) and the wing's own angle of attack (trims.csv ``aoa_deg``,
+    the one the ROM and its stall angle use), per u_p, measured at the
+    anchors' trims. Depowering rotates the wing inside the rigid body: at
+    u_p 2.5 the tables' alpha reads ~12.5 deg where the wing flies at ~0 deg.
+    ``alpha_wing = alpha - offset(u_p)`` (linear between the tapes, held
+    beyond)."""
+    base = samples[(samples[list(PERTURBATION_COLUMNS)] == 0).all(axis=1)]
+    aoa = trims.set_index("anchor").aoa_deg.astype(float)
+    base = base[base.anchor.isin(aoa.index)]
+    offset = base.alpha.to_numpy(dtype=float) - np.deg2rad(aoa.loc[base.anchor].to_numpy())
+    tape = np.round(base.u_p.to_numpy(dtype=float) / u_p_step) * u_p_step
+    tapes = np.unique(tape)
+    by_tape = np.array([np.mean(offset[tape == t]) for t in tapes])
+    spread = float(np.max([np.std(offset[tape == t]) for t in tapes])) if len(tapes) else 0.0
+    return {"definition": "alpha_wing = alpha - offset(u_p); alpha_wing is trims.csv aoa_deg, "
+                          "the wing's angle of attack the ROM uses (stall angle included)",
+            "u_p": tapes.tolist(), "offset": by_tape.tolist(), "unit": "rad",
+            "max_spread_rad": spread, "n_trims": int(len(base))}
+
+
 def _wing_mass(system_config: Mapping) -> float:
     from awetrim.utils.system_config import get_kite
 

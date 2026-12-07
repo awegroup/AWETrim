@@ -345,6 +345,24 @@ def test_input_support_holds_v_a_and_u_s_where_the_anchors_are():
     assert table[0, 0, 0, 0, 0] == pytest.approx(support.clamp(1.5, 0.0, 10.0)[1])
 
 
+def test_wing_alpha_block_is_the_trims_offset_per_tape():
+    rows = []
+    for k, u_p in enumerate((1.5, 2.0, 2.5)):
+        for j in range(2):                                       # two trims per tape + a perturbed row
+            a = f"c{k}/{j:02d}"
+            rows.append({"anchor": a, "u_p": u_p, "alpha": np.deg2rad(6.0 + 12.0 * (u_p - 1.5) + 0.1 * j),
+                         **{c: 0.0 for c in rb.PERTURBATION_COLUMNS}})
+            rows.append({"anchor": a, "u_p": u_p, "alpha": 1.0, **{c: 0.0 for c in rb.PERTURBATION_COLUMNS},
+                         "d_alpha_deg": 4.0})
+    samples = pd.DataFrame(rows)
+    trims = pd.DataFrame({"anchor": [r["anchor"] for r in rows[::2]],
+                          "aoa_deg": [6.0 + 0.1 * j for _ in range(3) for j in range(2)]})
+    block = rb.wing_alpha_block(samples, trims)
+    assert block["u_p"] == pytest.approx([1.5, 2.0, 2.5])
+    np.testing.assert_allclose(np.rad2deg(block["offset"]), [0.0, 6.0, 12.0], atol=1e-9)
+    assert block["n_trims"] == 6 and block["max_spread_rad"] < 1e-9
+
+
 def test_remass_cloud_swaps_the_kcu_and_wing_masses_on_the_same_shape():
     from pathlib import Path
 

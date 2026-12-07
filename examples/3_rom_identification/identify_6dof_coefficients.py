@@ -201,6 +201,8 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
         steering_tape_per_unit_us=per_unit, provenance=provenance, fits=fits,
         coverage_report=cover,
     )
+    # the wing's own angle of attack (the ROM's, its stall angle) from the tables' alpha
+    coeffs["reference"]["wing_alpha"] = rb.wing_alpha_block(samples, trims)
     report = {
         "coverage": cover,
         "fits": coeffs["fits"],
