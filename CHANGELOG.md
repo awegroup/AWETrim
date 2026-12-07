@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Identification: the rigid-body 6-DOF coefficient file
+
+- `awetrim.identification.rigid_body_coefficients` and
+  `examples/3_rom_identification/identify_6dof_coefficients.py` turn the sweep's
+  frozen-shape perturbations into `kite_6dof_coeffs.json` (`format:
+  "awe-kite-6dof-coeffs"`, version 1; `docs/identification/kite_6dof_coefficients.md`):
+  body-axis (FRD) `CX..Cn` on regular grids over (alpha, beta, u_p, u_s, v_a) plus rate
+  derivatives over (alpha, u_p, u_s, v_a), multilinear interpolation only (`evaluate`,
+  the reference interpolator, and ~50 check points).
+- One fixed body frame: the centre-panel FRD axes of the powered symmetric trim, every
+  anchor mapped onto it by its equivalent rotation (`equivalent_rotation`,
+  mass-weighted Kabsch of the node cloud about the CG; residuals per anchor in
+  `provenance`). `v_a`, alpha, beta and the rates are those of the rigid body's CoM
+  (`reference.angle_reference_point`; each row re-expressed exactly,
+  `v_cg = v_kcu + omega x r_cg`), moments stay about the bridle point; moments are
+  normalised from the dimensional loads (l, n on q S b, m on q S c, geometric S, b).
+- Non-converged solves are dropped (`coverage` per anchor and input). Terms per
+  coefficient by `aero_polynomial.select_model` (CV RMSE, folds by anchor); lateral
+  coefficients only get terms odd in (beta, u_s, p_hat, r_hat), so the mirror symmetry
+  is exact. Rigid-body block from the anchor's node masses (the sweep's system file),
+  KCU drag areas, added mass `2 m_wing` normal to the canopy (flat-plate cross-check).
+- Runs on a perturbation stage still in progress (read only; `provenance.partial_sweep`,
+  `anchors_included`); such a file is for trials only. Built from simulations only.
+
 ### Identification: frozen-geometry perturbations for 6-DOF tables
 
 - `aerodynamic_vsm.frozen_geometry_perturbation` / `frozen_perturbation_march`
