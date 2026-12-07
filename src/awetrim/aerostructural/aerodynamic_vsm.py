@@ -1029,6 +1029,42 @@ def run_vsm_package(
     return np.array(results["F_distribution"]), body_aero, results
 
 
+def vsm_force_and_moment(results, solver, reference_point=None) -> tuple[np.ndarray, np.ndarray]:
+    """``(force, moment)`` of one VSM solve, the moment about ``reference_point``.
+
+    VSM's totals (``BodyAerodynamics.compute_results``: ``Fx/Fy/Fz``,
+    ``Mx/My/Mz``) are in the body's own frame -- the global VSM frame of the
+    body as it stands, i.e. the trim (VSM) frame for a trimmed body. They hold
+    every panel force at its aerodynamic centre plus the panel's 2-D pitching
+    moment, the attached-trailed forces and the bridle-line drag at each
+    segment's midpoint. VSM takes the moment about the SOLVER's
+    ``reference_point`` (``Solver(reference_point=...)``, fixed when the
+    solver is built), NOT about the body's ``reference_point`` (the one the
+    ``va`` setter is given, which only places the rotational inflow
+    ``omega x (r - r0)``). The two coincide in the coupled runs, both the
+    KCU / bridle point (``aerodynamic.reference_point``), but nothing enforces
+    it, so the moment is moved here: ``M_r = M_s + (r_s - r) x F``. (VSM also
+    takes the solver's point as the r0 of the bridle lines' rotational
+    inflow, while the panels use the body's: with body rates and the two
+    points apart, the bridle drag itself is off. Keep them equal.)
+
+    ``reference_point`` defaults to the origin; a solver without a
+    ``reference_point`` attribute is taken to use the origin (VSM's default).
+    A result without the totals (``is_only_f_and_gamma_output``) gives NaN
+    for what it lacks.
+    """
+    r = np.zeros(3) if reference_point is None else np.asarray(reference_point, dtype=float).ravel()
+    if "Fx" not in results:
+        return np.full(3, np.nan), np.full(3, np.nan)
+    force = np.array([results["Fx"], results["Fy"], results["Fz"]], dtype=float)
+    if "Mx" not in results:
+        return force, np.full(3, np.nan)
+    moment = np.array([results["Mx"], results["My"], results["Mz"]], dtype=float)
+    r_solver = getattr(solver, "reference_point", None)
+    r_solver = np.zeros(3) if r_solver is None else np.asarray(r_solver, dtype=float).ravel()
+    return force, moment + np.cross(r_solver - r, force)
+
+
 def run_frozen_geometry_alpha_sweep(
     body_aero,
     solver,
@@ -1080,13 +1116,20 @@ def run_frozen_geometry_alpha_sweep(
             reduction). Pass the anchor's full ``Omega_C`` axis to match the
             trim exactly.
         reference_point: reference point r0 for the rotational inflow
-            ``v_rot(r) = omega x (r - r0)``; defaults to the origin.
+            ``v_rot(r) = omega x (r - r0)``, and the point the returned
+            ``moment`` is taken about; defaults to the origin.
 
     Returns:
         One dict per requested alpha with keys ``alpha`` [rad], ``cl``, ``cd``,
-        ``phi_a`` [rad], ``v_a`` [m/s] and ``success``.  A failed solve yields a
-        row with ``success=False`` and ``nan`` coefficients rather than raising,
-        so one bad angle never aborts the sweep.
+        ``phi_a`` [rad], ``v_a`` [m/s], ``success``, and the 3-vectors
+        ``force`` [N] (VSM's total: panels, attached-trailed legs and
+        bridle-line drag) and ``moment`` [N m] (about ``reference_point``,
+        :func:`vsm_force_and_moment`), both in the body's own (VSM) frame,
+        the frame of the imposed freestream. ``phi_a`` keeps its definition, the
+        roll of the summed PANEL force (``F_distribution``, no bridle drag).
+        A failed solve yields a row with ``success=False`` and ``nan``
+        coefficients and vectors rather than raising, so one bad angle never
+        aborts the sweep.
     """
     # phi_a uses the same force-vector definition as the identification dataset;
     # imported locally to avoid a module-load cycle (mirrors the local import in
@@ -1133,12 +1176,14 @@ def run_frozen_geometry_alpha_sweep(
             cd = float(np.mean(np.asarray(results["cd"], dtype=float)))
             total_force = np.asarray(results["F_distribution"], dtype=float).sum(axis=0)
             phi_a = float(aerodynamic_roll(total_force, va_free, radial_axis))
+            force, moment = vsm_force_and_moment(results, solver, reference_point)
             success = True
         except Exception:
             logging.exception(
                 "Frozen alpha sweep: VSM solve failed at alpha=%.2f deg.", alpha_deg
             )
             cl = cd = phi_a = float("nan")
+            force, moment = np.full(3, np.nan), np.full(3, np.nan)
             success = False
         rows.append(
             {
@@ -1148,6 +1193,8 @@ def run_frozen_geometry_alpha_sweep(
                 "phi_a": phi_a,
                 "v_a": float(va_magnitude),
                 "success": success,
+                "force": force,
+                "moment": moment,
             }
         )
     return rows
@@ -1228,10 +1275,14 @@ def frozen_alpha_polar_and_down_circulation(
         ``(rows, gamma_down)``, ``gamma_down`` the march down's circulation at
         ``d_alpha = 0``. ``rows``: one dict per increment, sorted by it: ``d_alpha_deg``,
         ``alpha_body_deg`` (FRD angle of attack of the freestream),
-        ``va_world`` and ``force_world`` (VSM wing force, bridle-line drag
-        included when the body carries the bridle) as 3-vectors in the body's
-        frame, ``gamma_converged`` and ``av_stage``. A failed solve gives NaN
-        forces and ``gamma_converged`` False instead of raising.
+        ``va_world``, ``force_world`` (VSM wing force, bridle-line drag
+        included when the body carries the bridle) and ``moment_world`` (its
+        moment about the body's inflow reference point ``r0``, the trim's
+        moment reference, the KCU / bridle point in the coupled runs; see
+        :func:`vsm_force_and_moment`) as 3-vectors in the body's frame (the
+        trim (VSM) frame of ``total_aero_force_vec`` / ``aero_moment_vec``),
+        ``gamma_converged`` and ``av_stage``. A failed solve gives NaN
+        forces and moments and ``gamma_converged`` False instead of raising.
     """
     import inspect
 
@@ -1274,18 +1325,20 @@ def frozen_alpha_polar_and_down_circulation(
                 solver.solve(body, gamma_distribution=np.array(seed, dtype=float)) if plain
                 else solve_vsm_attached_first(solver, body, seed, accepts_seed=accepts_seed)
             )
-            force = np.array([res["Fx"], res["Fy"], res["Fz"]], dtype=float)
+            force, moment = vsm_force_and_moment(res, solver, r0)
             converged = bool(res.get("gamma_converged", True))
             gamma = res.get("gamma_distribution")
             stage = res.get("av_stage")
         except Exception:
             logging.exception("Frozen polar: VSM solve failed at d_alpha=%.2f deg.", d_alpha)
             force, converged, gamma, stage = np.full(3, np.nan), False, None, None
+            moment = np.full(3, np.nan)
         row = {
             "d_alpha_deg": float(d_alpha),
             "alpha_body_deg": float(np.rad2deg(alpha)),
             "va_world": va,
             "force_world": force,
+            "moment_world": moment,
             "gamma_converged": converged,
             "av_stage": stage,
         }

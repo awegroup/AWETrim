@@ -348,7 +348,9 @@ src/awetrim/
   identification/    🟡  ROM aero-coefficient identification: the
                          aerostructural sweep dataset (aerostructural_dataset.py:
                          trims.csv / polars.csv of run_identification_sweep.py,
-                         dimensional, vectors as _x/_y/_z in the trim frame;
+                         dimensional, vectors as _x/_y/_z in the trim frame,
+                         incl. the aero moment moment_aero_* about the KCU /
+                         bridle point (NaN in files written before it);
                          coefficient_tables -> CL/CD samples and the
                          theta_b / phi_a trim samples of paper App. D), tidy
                          dataset (aero_dataset.py, AS + EKF sources, shared schema),

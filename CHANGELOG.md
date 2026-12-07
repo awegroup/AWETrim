@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Identification: the aerodynamic moments are kept
+
+- `trims.csv` and `polars.csv` gain `moment_aero_x/_y/_z`: the moment of
+  `force_aero_*` (wing plus bridle-line drag) about the KCU / bridle point, in the
+  same trim (VSM) frame as the forces (`trim_row` from the trim's `aero_moment_vec`,
+  `polar_rows` from the polar's new `moment_world`). `load_sweep` reads older files
+  with NaN moments, and `append_rows` widens an older file before appending.
+- `aerodynamic_vsm.run_frozen_alpha_polar_about_trim` rows carry `moment_world`;
+  `run_frozen_geometry_alpha_sweep` rows add `force` and `moment` vectors (existing
+  keys unchanged). `vsm_force_and_moment` moves VSM's moment, which VSM takes about
+  the SOLVER's `reference_point`, to the point asked.
+- `data/LEI-V3-KITE/README_struc_files.md` named structural +y the left tip; it is
+  the starboard tip (aircraft FRD +y, as the code already assumed). A test pins it,
+  and that a positive steering half-difference shortens the starboard tape.
+
 ### Server: ROM forces at one state and the power-tape match to another model
 
 - `POST /aero_forces` (stateless) returns the ROM's lift and drag at one power tape

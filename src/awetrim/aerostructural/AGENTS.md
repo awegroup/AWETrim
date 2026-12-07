@@ -210,6 +210,18 @@ src/awetrim/aerostructural/
                                    course frame's transport rate (v_tau / r =
                                    0.07 rad/s at the window centre), and va alone
                                    imposed on a rebuilt body is 3% off in force.
+                                   Its rows carry force_world AND moment_world
+                                   (about the body's inflow r0 = the trim's
+                                   moment reference, the KCU), in the body's
+                                   (trim/VSM) frame.
+                                   run_frozen_geometry_alpha_sweep rows add
+                                   force / moment (about its reference_point).
+                                   vsm_force_and_moment: VSM's Mx/My/Mz are
+                                   about the SOLVER's reference_point, not the
+                                   body's; it moves them to the point asked
+                                   (VSM also uses the solver's point as the
+                                   bridle lines' rotational-inflow r0: keep the
+                                   two equal, both the KCU in every run).
                                    body_centre_panel_axes: FRD axes of a body
   aerodynamic_bridle_line_drag.py  Bridle line aerodynamic drag (shared)
                                    (the KCU's bluff-body drag is NOT here: it

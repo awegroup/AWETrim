@@ -121,3 +121,132 @@ def test_polar_marches_up_then_down_and_reports_the_march_down():
     forces = {r["d_alpha_deg"]: r["force_world"] for r in rows}
     assert set(forces) == {-1.0, 0.0, 1.0, 2.0}
     assert len(solver.calls) == 6
+
+
+class _MomentSolver(_Solver):
+    """VSM's totals for the fake force applied at a fixed point: the moment
+    about the SOLVER's reference point, as VSM's compute_results reports it."""
+
+    point = np.array([0.4, 1.5, 9.0])
+
+    def __init__(self, reference_point):
+        super().__init__()
+        self.reference_point = np.asarray(reference_point, dtype=float)
+
+    def solve(self, body, gamma_distribution=None):
+        res = super().solve(body, gamma_distribution)
+        force = np.array([res["Fx"], res["Fy"], res["Fz"]])
+        moment = np.cross(self.point - self.reference_point, force)
+        res.update(Mx=moment[0], My=moment[1], Mz=moment[2])
+        return res
+
+
+def test_polar_rows_carry_the_moment_about_the_trims_reference_point():
+    """``moment_world`` is the moment of ``force_world`` about the body's
+    inflow reference point r0 (the trim's moment reference), whatever point
+    the solver was built with."""
+    r0 = np.array([0.0, 0.1, -0.5])
+    by_solver_point = []
+    for solver_point in ([0.0, 0.0, 0.0], r0, [0.3, -0.2, 1.5]):
+        body = _Body([20.0, 1.0, 2.0], [0.0, -0.07, 0.0])
+        body._set(body.va, body_rates=0.07, body_axis=[0.0, -1.0, 0.0], reference_point=r0)
+        rows = aerodynamic_vsm.run_frozen_alpha_polar_about_trim(
+            body, _MomentSolver(solver_point), [-1.0, 2.0]
+        )
+        for row in rows:
+            assert np.all(np.isfinite(row["moment_world"]))
+            np.testing.assert_allclose(
+                row["moment_world"],
+                np.cross(_MomentSolver.point - r0, row["force_world"]),
+            )
+        by_solver_point.append(np.array([r["moment_world"] for r in rows]))
+    np.testing.assert_allclose(by_solver_point[1], by_solver_point[0])
+    np.testing.assert_allclose(by_solver_point[2], by_solver_point[0])
+
+
+def test_polar_without_vsm_moments_gives_nan_moments():
+    rows = aerodynamic_vsm.run_frozen_alpha_polar_about_trim(
+        _Body([20.0, 0.0, 2.0], [0.0, -0.07, 0.0]), _Solver(), [1.0]
+    )
+    assert all(np.all(np.isfinite(r["force_world"])) for r in rows)
+    assert all(np.all(np.isnan(r["moment_world"])) for r in rows)
+
+
+def test_vsm_moment_is_about_the_solvers_reference_point(lei_v3_step1_kite):
+    """On the real LEI-V3 body: VSM takes ``Mx/My/Mz`` about the SOLVER's
+    ``reference_point`` (not the body's inflow r0, not the origin), so two
+    solvers built at points r_1, r_2 differ by the transfer
+    ``M_2 = M_1 + (r_1 - r_2) x F``; the polar's ``moment_world`` is the same
+    from either, about the body's r0.
+
+    Without body rates: VSM also takes the solver's point as the r0 of the
+    BRIDLE lines' rotational inflow (panels use the body's), so with a rate
+    the force itself would differ between the two solvers (bridle drag,
+    ~0.3 N at 0.1 rad/s here). AWETrim builds both at the KCU."""
+    pytest.importorskip("VSM")
+    from awetrim.aerodynamics.vsm_quasi_steady import default_vsm_solver
+
+    body = lei_v3_step1_kite.body
+    r0 = np.asarray(lei_v3_step1_kite.reference_point, dtype=float) + [0.2, -0.1, 0.8]
+    type(body).va.fset(
+        body, np.array([20.0, 0.5, 2.0]), body_rates=0.0,
+        body_axis=np.array([0.0, 0.0, -1.0]), reference_point=r0,
+        rates_in_body_frame=True,
+    )
+    shifted = r0 + np.array([0.3, -0.2, 1.5])
+    at_r0, at_shifted = default_vsm_solver(r0), default_vsm_solver(shifted)
+
+    first = at_r0.solve(body)
+    gamma = np.asarray(first["gamma_distribution"], dtype=float)
+    raw = {}
+    for name, solver in (("r0", at_r0), ("shifted", at_shifted)):
+        res = solver.solve(body, gamma_distribution=gamma)
+        raw[name] = (np.array([res["Fx"], res["Fy"], res["Fz"]]),
+                     np.array([res["Mx"], res["My"], res["Mz"]]))
+    force, moment_r0 = raw["r0"]
+    force_s, moment_s = raw["shifted"]
+    scale = np.linalg.norm(moment_r0)
+    np.testing.assert_allclose(force_s, force, rtol=1e-9)
+    np.testing.assert_allclose(
+        moment_s, moment_r0 + np.cross(r0 - shifted, force), atol=1e-5 * scale
+    )
+    # Not about the origin: the shift is far above the tolerance.
+    assert np.linalg.norm(np.cross(r0, force)) > 1e-2 * scale
+
+    rows = {
+        name: aerodynamic_vsm.run_frozen_alpha_polar_about_trim(
+            body, solver, [0.0], gamma_trim=gamma
+        )[0]
+        for name, solver in (("r0", at_r0), ("shifted", at_shifted))
+    }
+    np.testing.assert_allclose(rows["r0"]["force_world"], force, rtol=1e-5, atol=1e-3)
+    np.testing.assert_allclose(rows["r0"]["moment_world"], moment_r0, atol=1e-5 * scale)
+    np.testing.assert_allclose(
+        rows["shifted"]["moment_world"], rows["r0"]["moment_world"], atol=1e-5 * scale
+    )
+
+
+def test_polar_zero_step_reproduces_the_trims_aero_moment(lei_v3_step1_kite):
+    """The polar's 0 step re-solves the trim: its force AND moment are the
+    trim's ``total_aero_force_vec`` / ``aero_moment_vec`` (same frame, same
+    point), so trims.csv and polars.csv moments are one quantity."""
+    pytest.importorskip("VSM")
+    from awetrim.aerodynamics.trim_casadi import CasadiTrim, CasadiTrimOptions
+
+    from conftest import step1_trim_env
+
+    env = step1_trim_env(lei_v3_step1_kite)
+    v = env["values"]
+    trim = CasadiTrim(
+        env["body"], env["system_model"], v["center_of_gravity"], v["reference_point"],
+        kcu_drag=env["kcu"], options=CasadiTrimOptions(tether_model=None),
+    )
+    result, body = trim.solve_with_body(v["x_guess"])
+    assert result["converged"]
+    (row,) = aerodynamic_vsm.run_frozen_alpha_polar_about_trim(
+        body, trim.vsm, [0.0], gamma_trim=result["gamma_distribution"]
+    )
+    force = np.asarray(result["total_aero_force_vec"], dtype=float)
+    moment = np.asarray(result["aero_moment_vec"], dtype=float)
+    np.testing.assert_allclose(row["force_world"], force, atol=1e-6 * np.linalg.norm(force))
+    np.testing.assert_allclose(row["moment_world"], moment, atol=1e-3 * np.linalg.norm(moment))

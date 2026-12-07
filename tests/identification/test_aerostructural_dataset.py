@@ -6,9 +6,9 @@ import pytest
 from awetrim.identification import aerostructural_dataset as ds
 
 
-def _trim(alpha_deg=8.0, va=20.0, force=(0.0, 0.0, 2000.0)):
+def _trim(alpha_deg=8.0, va=20.0, force=(0.0, 0.0, 2000.0), moment=(15.0, -340.0, 2.5)):
     a = np.deg2rad(alpha_deg)
-    return {
+    trim = {
         "opt_x": [20.0, 0.0, 0.0, 0.0, 0.0],
         "va_vel_world": [va * np.cos(a), 0.0, va * np.sin(a)],
         "omega_c_vsm": [0.0, -0.07, 0.0],
@@ -20,6 +20,9 @@ def _trim(alpha_deg=8.0, va=20.0, force=(0.0, 0.0, 2000.0)):
         "stalled_fraction": 0.0,
         "success_physical": True,
     }
+    if moment is not None:
+        trim["aero_moment_vec"] = list(moment)
+    return trim
 
 
 def _row(anchor="c/00", steer=0.0, **trim_kwargs):
@@ -43,6 +46,7 @@ def test_sweep_files_round_trip(tmp_path):
     polar = [
         {"d_alpha_deg": d, "alpha_body_deg": 8.0 + d, "va_world": np.ones(3),
          "force_world": np.full(3, np.nan) if d > 1 else np.zeros(3),
+         "moment_world": np.full(3, np.nan) if d > 1 else np.array([1.0, -2.0, 3.0]) * (d + 2),
          "gamma_converged": d <= 1, "av_stage": None if d < 0 else "attached"}
         for d in (-1.0, 0.0, 1.0, 2.0)
     ]
@@ -56,6 +60,61 @@ def test_sweep_files_round_trip(tmp_path):
     # An empty AV stage stays an empty string; a failed solve's NaN stays NaN.
     assert polars["av_stage"].tolist() == ["", "attached", "attached", "attached"]
     assert np.isnan(polars.loc[3, "force_aero_x"])
+    # The moments, in the same frame and columns layout as the forces.
+    np.testing.assert_array_equal(ds.vector(trims, "moment_aero"), [[15.0, -340.0, 2.5]])
+    np.testing.assert_array_equal(
+        ds.vector(polars, "moment_aero")[:3], [[1.0, -2.0, 3.0], [2.0, -4.0, 6.0], [3.0, -6.0, 9.0]]
+    )
+    assert np.all(np.isnan(ds.vector(polars, "moment_aero")[3]))
+
+
+def test_a_trim_or_polar_without_moments_writes_nan_moments():
+    row = _row(moment=None)
+    assert all(np.isnan(row[c]) for c in ds.MOMENT_COLUMNS)
+    (polar_row,) = ds.polar_rows("c/00", [
+        {"d_alpha_deg": 0.0, "alpha_body_deg": 8.0, "va_world": np.ones(3),
+         "force_world": np.zeros(3), "gamma_converged": True, "av_stage": "attached"}
+    ])
+    assert all(np.isnan(polar_row[c]) for c in ds.MOMENT_COLUMNS)
+    assert list(row).index("moment_aero_x") == list(row).index("force_aero_z") + 1
+
+
+def _without_moments(rows):
+    return [{k: v for k, v in row.items() if k not in ds.MOMENT_COLUMNS} for row in rows]
+
+
+def _old_polar(anchor="c/00"):
+    return _without_moments(ds.polar_rows(anchor, [
+        {"d_alpha_deg": 0.0, "alpha_body_deg": 8.0, "va_world": np.ones(3),
+         "force_world": np.zeros(3), "gamma_converged": True, "av_stage": "attached"}
+    ]))
+
+
+def test_load_sweep_reads_files_written_before_the_moment_columns(tmp_path):
+    ds.append_rows(tmp_path / ds.TRIMS_FILE, _without_moments([_row()]))
+    ds.append_rows(tmp_path / ds.POLARS_FILE, _old_polar())
+    trims, polars = ds.load_sweep(tmp_path)
+    for table in (trims, polars):
+        assert set(ds.MOMENT_COLUMNS) <= set(table.columns)
+        assert np.all(np.isnan(ds.vector(table, "moment_aero")))
+    assert trims.loc[0, "force_aero_z"] == 2000.0
+
+
+def test_appending_to_an_old_file_widens_it(tmp_path):
+    """A resumed sweep appends rows with moment columns to a file written
+    without them: the file is rewritten with both, the old rows NaN there."""
+    ds.append_rows(tmp_path / ds.TRIMS_FILE, _without_moments([_row("c/00")]))
+    ds.append_rows(tmp_path / ds.TRIMS_FILE, [_row("c/01")])
+    ds.append_rows(tmp_path / ds.TRIMS_FILE, [_row("c/02", moment=(1.0, 2.0, 3.0))])
+    ds.append_rows(tmp_path / ds.POLARS_FILE, _old_polar())
+    trims, _ = ds.load_sweep(tmp_path)
+    assert trims.anchor.tolist() == ["c/00", "c/01", "c/02"]
+    moments = ds.vector(trims, "moment_aero")
+    assert np.all(np.isnan(moments[0]))
+    np.testing.assert_array_equal(moments[1:], [[15.0, -340.0, 2.5], [1.0, 2.0, 3.0]])
+    # Every other column still lines up with its header.
+    assert trims.force_aero_z.tolist() == [2000.0] * 3
+    assert trims.polar_check.tolist() == [1e-15] * 3
 
 
 def test_lift_drag_coefficients_sign_and_scale():

@@ -27,7 +27,11 @@ the reference area and the control scaling are choices of the fit
 
 Every vector is stored as three columns ``<name>_x/_y/_z`` in the trim (VSM)
 frame: x chordwise toward the trailing edge, y to starboard, z up (along the
-tether at the window centre).
+tether at the window centre). Moments are taken about the trim's reference
+point r0, the KCU / bridle point (``aerodynamic.reference_point``, the
+structure's KCU node, the origin of the geometry), and resolved in the same
+trim frame as the forces. Files written before the moment columns existed
+read with NaN moments (:func:`load_sweep`).
 
 ``trims.csv``, one row per anchor:
 
@@ -35,12 +39,15 @@ tether at the window centre).
     wind_speed               wind at the reference height [m/s]
     power_tape_length        depower-tape rest length l_dp [m]
     steering_half_difference steering-tape half-difference [m] (+ shortens
-                             the first steering tape, lengthens the second)
+                             the first steering tape, the starboard one, and
+                             lengthens the second: + turns the kite right)
     rho                      air density [kg m-3]
     mass_kcu, mass_total     KCU and whole-kite mass of the trim [kg]
     va_*                     freestream apparent wind [m/s]
     omega_*                  rotational inflow rate of the trim [rad/s]
     force_aero_*             wing force, bridle-line drag included [N]
+    moment_aero_*            moment of force_aero_* about r0 [N m] (the
+                             trim's aero_moment_vec)
     force_kcu_*              KCU drag [N]
     force_inertial_*         d'Alembert force of the whole kite [N]
     body_z_*                 FRD body down axis (centre panel)
@@ -63,6 +70,7 @@ tether at the window centre).
     alpha_body_deg           FRD angle of attack of the freestream [deg]
     va_*                     freestream apparent wind [m/s]
     force_aero_*             wing force, bridle-line drag included [N]
+    moment_aero_*            moment of force_aero_* about r0 [N m]
     gamma_converged          circulation solve converged
     av_stage                 attached / stalled / latched / empty
 """
@@ -87,6 +95,9 @@ STALL_ONSET_DROP = 0.05
 STALL_ONSET_ATTACHED_D_ALPHA_DEG = (-5.0, -1.0)
 
 _AXES = ("x", "y", "z")
+#: Vector columns added after the first sweeps were written; a file without
+#: them reads with NaN there (:func:`load_sweep`).
+MOMENT_COLUMNS = tuple(f"moment_aero_{a}" for a in _AXES)
 
 
 def _merged(base: Mapping, overrides: Mapping) -> dict:
@@ -143,7 +154,13 @@ def trim_row(
     body_z,
     polar_check: float,
 ) -> dict:
-    """One ``trims.csv`` row from a coupled solve's final trim and ``meta``."""
+    """One ``trims.csv`` row from a coupled solve's final trim and ``meta``.
+
+    ``trim`` is the trim result (``CasadiTrim.solve``): its
+    ``total_aero_force_vec`` and ``aero_moment_vec`` (wing plus bridle-line
+    drag, about r0) are both in the trim frame. A trim without
+    ``aero_moment_vec`` (the least-squares trims) gives NaN moments.
+    """
     opt_x = np.asarray(trim["opt_x"], dtype=float).ravel()
     row = {
         "anchor": anchor, "chain": chain, "step": int(step),
@@ -154,6 +171,7 @@ def trim_row(
         **vector_columns("va", trim["va_vel_world"]),
         **vector_columns("omega", trim.get("omega_c_vsm", np.zeros(3))),
         **vector_columns("force_aero", trim["total_aero_force_vec"]),
+        **vector_columns("moment_aero", trim.get("aero_moment_vec", np.full(3, np.nan))),
         **vector_columns("force_kcu", trim.get("kcu_drag_force_vsm", np.zeros(3))),
         **vector_columns("force_inertial", trim.get("inertial_force", np.zeros(3))),
         **vector_columns("body_z", body_z),
@@ -174,7 +192,8 @@ def trim_row(
 
 
 def polar_rows(anchor: str, polar: Iterable[Mapping]) -> list[dict]:
-    """``polars.csv`` rows from ``run_frozen_alpha_polar_about_trim``'s output."""
+    """``polars.csv`` rows from ``run_frozen_alpha_polar_about_trim``'s output
+    (``moment_world``: about the trim's r0, NaN when a sample lacks it)."""
     return [
         {
             "anchor": anchor,
@@ -182,6 +201,7 @@ def polar_rows(anchor: str, polar: Iterable[Mapping]) -> list[dict]:
             "alpha_body_deg": float(sample["alpha_body_deg"]),
             **vector_columns("va", sample["va_world"]),
             **vector_columns("force_aero", sample["force_world"]),
+            **vector_columns("moment_aero", sample.get("moment_world", np.full(3, np.nan))),
             "gamma_converged": bool(sample["gamma_converged"]),
             "av_stage": sample.get("av_stage") or "",
         }
@@ -190,27 +210,52 @@ def polar_rows(anchor: str, polar: Iterable[Mapping]) -> list[dict]:
 
 
 def append_rows(path, rows: list[dict]) -> None:
-    """Append rows to a CSV, writing the header when the file is new."""
+    """Append rows to a CSV, writing the header when the file is new.
+
+    A file written with other columns (an older schema, e.g. before the
+    moment columns) is first rewritten with the union of both, its own
+    columns first; a value a row does not have is written as ``nan``.
+    """
     if not rows:
         return
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    fields = list(rows[0])
     is_new = not path.exists()
+    if not is_new:
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            header = list(reader.fieldnames or [])
+            missing = [f for f in fields if f not in header]
+            old_rows = list(reader) if missing else None
+        if missing:
+            fields = header + missing
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=fields, restval="nan")
+                writer.writeheader()
+                writer.writerows(old_rows)
+        else:
+            fields = header
     with path.open("a", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(handle, fieldnames=fields, restval="nan")
         if is_new:
             writer.writeheader()
         writer.writerows(rows)
 
 
 def load_sweep(folder):
-    """``(trims, polars)`` DataFrames of a sweep folder."""
+    """``(trims, polars)`` DataFrames of a sweep folder. A file written before
+    the moment columns existed gets them as NaN."""
     import pandas as pd
 
     folder = Path(folder)
     trims = pd.read_csv(folder / TRIMS_FILE)
     polars = pd.read_csv(folder / POLARS_FILE, keep_default_na=False,
                          na_values=["nan", "NaN"])
+    for table in (trims, polars):
+        for column in MOMENT_COLUMNS:
+            if column not in table:
+                table[column] = np.nan
     return trims, polars
 
 
