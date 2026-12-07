@@ -921,9 +921,77 @@ def prepare_samples(rows, rotations: Mapping[str, np.ndarray], r_ref, geometry: 
     return table.reset_index(drop=True)
 
 
-def fit_all(samples, regressors: Regressors, *, verbose: bool = False, **kwargs) -> dict:
-    """:func:`select_terms` of all six coefficients."""
-    return {name: select_terms(samples, name, regressors, verbose=verbose, **kwargs)
+def chain_of(anchor: str) -> str:
+    """``"w6.0_depower_1.10/08"`` -> ``"w6.0_depower_1.10"``."""
+    return str(anchor).rsplit("/", 1)[0]
+
+
+def selection_anchors(samples, n_anchors: int, keep: Iterable[str] = ()) -> list[str]:
+    """About ``n_anchors`` anchors for the term selection: evenly spaced
+    along every chain (so every chain's u_p / u_s / load range stays
+    covered), always including ``keep``. Whole anchors, all their rows: the
+    alpha, beta and rate lines stay intact."""
+    anchors = sorted(set(samples.anchor))
+    if n_anchors >= len(anchors):
+        return anchors
+    chains: dict[str, list[str]] = {}
+    for a in anchors:
+        chains.setdefault(chain_of(a), []).append(a)
+    share = n_anchors / len(anchors)
+    chosen = set(keep) & set(anchors)
+    for members in chains.values():
+        k = max(1, round(share * len(members)))
+        idx = np.unique(np.round(np.linspace(0, len(members) - 1, k)).astype(int))
+        chosen.update(members[i] for i in idx)
+    return sorted(chosen)
+
+
+def refit_terms(fit: ap.PolynomialFit, samples, target: str, regressors: Regressors, *,
+                cv_folds: int = 5, cv_seed: int = 0) -> ap.PolynomialFit:
+    """The terms ``fit`` selected, refitted by least squares on ``samples``
+    (all rows), with the same mirror treatment of lateral coefficients as
+    :func:`select_terms`; CV RMSE recomputed on all rows, folds by anchor."""
+    data = sample_data(samples, regressors)
+    y = samples[target].to_numpy(dtype=float)
+    groups = samples.anchor.to_numpy()
+    if target in LATERAL:
+        mirror = {k: (-v if k in ODD_INPUTS else v) for k, v in data.items()}
+        data = {k: np.concatenate([data[k], mirror[k]]) for k in data}
+        y = np.concatenate([y, -y])
+        groups = np.concatenate([groups, groups])
+    terms = [pm for pm, _ in fit.terms]
+    out = ap.fit_terms(data, y, terms, target=target, regressors=fit.regressors,
+                       abs_basis=fit.abs_basis)
+    out.cv_rmse = ap._cv_rmse(data, y, terms, abs_basis=fit.abs_basis, folds=cv_folds,
+                              seed=cv_seed, groups=groups)
+    out.selection_path = list(fit.selection_path)
+    if target in LATERAL:
+        out.intercept = 0.0
+    out.metrics["y_std"] = float(np.std(samples[target]))
+    out.metrics["selection_cv_rmse"] = float(fit.cv_rmse)
+    return out
+
+
+def fit_all(samples, regressors: Regressors, *, verbose: bool = False,
+            selection_anchors_n: int | None = None, keep_anchors: Iterable[str] = (),
+            **kwargs) -> dict:
+    """:func:`select_terms` of all six coefficients.
+
+    With ``selection_anchors_n``, the terms are selected on a subset of whole
+    anchors (:func:`selection_anchors`, evenly spread over every chain) and
+    then refitted on ALL rows (:func:`refit_terms`): the selection's cost
+    grows faster than the data, the final least-squares fit does not."""
+    if selection_anchors_n is None:
+        return {name: select_terms(samples, name, regressors, verbose=verbose, **kwargs)
+                for name in COEFF_NAMES}
+    subset = selection_anchors(samples, selection_anchors_n, keep=keep_anchors)
+    sub = samples[samples.anchor.isin(subset)].reset_index(drop=True)
+    if verbose:
+        print(f"term selection on {len(subset)} of {samples.anchor.nunique()} anchors "
+              f"({len(sub)} rows), refit on all {len(samples)} rows", flush=True)
+    cv = {k: kwargs[k] for k in ("cv_folds", "cv_seed") if k in kwargs}
+    return {name: refit_terms(select_terms(sub, name, regressors, verbose=verbose, **kwargs),
+                              samples, name, regressors, **cv)
             for name in COEFF_NAMES}
 
 

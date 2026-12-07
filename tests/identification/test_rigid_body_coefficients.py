@@ -312,6 +312,37 @@ def test_selection_keeps_the_mirror_symmetry_of_lateral_terms():
     assert coef["r_hat"] == pytest.approx(-0.05, rel=0.05)
 
 
+def test_selection_anchors_spread_over_every_chain_and_keep_the_reference():
+    anchors = [f"w{w}_chain{c}/{k:02d}" for w in (4, 6) for c in range(3) for k in range(20)]
+    samples = pd.DataFrame({"anchor": np.repeat(anchors, 2)})
+    sub = rb.selection_anchors(samples, 30, keep=["w4_chain1/07"])
+    assert "w4_chain1/07" in sub
+    assert {rb.chain_of(a) for a in sub} == {rb.chain_of(a) for a in anchors}
+    assert 28 <= len(sub) <= 32
+    for chain in {rb.chain_of(a) for a in anchors}:  # both ends of each chain
+        assert f"{chain}/00" in sub and f"{chain}/19" in sub
+    assert rb.selection_anchors(samples, 1000) == sorted(anchors)
+
+
+def test_subset_selection_refits_the_selected_terms_on_all_rows():
+    samples = _samples(n_anchors=8)
+    regressors = rb.Regressors(u_p0=1.5, v_a0=22.0, knots_deg=(10.0,))
+    kw = {"max_degree": 2, "cv_folds": 3}
+    sub = samples[samples.anchor.isin(rb.selection_anchors(samples, 4))]
+    selected = rb.select_terms(sub, "Cm", regressors, **kw)
+    refit = rb.refit_terms(selected, samples, "Cm", regressors, cv_folds=3)
+    assert [ap.term_label(t) for t, _ in refit.terms] == [ap.term_label(t) for t, _ in selected.terms]
+    direct = ap.fit_terms(rb.sample_data(samples, regressors), samples.Cm.to_numpy(),
+                          [t for t, _ in selected.terms], target="Cm",
+                          regressors=selected.regressors, abs_basis=selected.abs_basis)
+    np.testing.assert_allclose([c for _, c in refit.terms], [c for _, c in direct.terms])
+    assert np.isfinite(refit.cv_rmse) and refit.metrics["selection_cv_rmse"] == selected.cv_rmse
+    fits = rb.fit_all(samples, regressors, selection_anchors_n=4, keep_anchors=["a/05"], **kw)
+    assert fits["Cn"].intercept == 0.0
+    coef = {ap.term_label(t): c for t, c in fits["Cm"].terms}
+    assert coef["q_hat"] == pytest.approx(-8.0, rel=0.05)
+
+
 def test_candidate_terms_follow_the_parity_and_rate_rules():
     regressors = rb.Regressors(u_p0=1.5, v_a0=22.0, knots_deg=(10.0,))
     lateral = rb.candidate_terms("Cl", regressors)

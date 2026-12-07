@@ -76,7 +76,8 @@ def n_ribs(kite_dir: Path, spec: dict) -> int:
 
 
 def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str | None,
-             min_improvement: float, verbose: bool, note: str = "") -> tuple[dict, dict]:
+             min_improvement: float, verbose: bool, note: str = "",
+             selection_anchors: int | None = 120) -> tuple[dict, dict]:
     kite_dir = ROOT / "data" / kite
     yaml_file = kite_dir / "identification.yaml"
     fidelity, spec = ds.identification_settings(yaml_file, "sweep", fidelity)
@@ -130,8 +131,13 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
     trim_state = {k: float(ref_rows[k].iloc[0]) for k in ("alpha", "beta", "u_p", "v_a")}
     regressors = rb.Regressors(u_p0=trim_state["u_p"], v_a0=float(np.median(samples.v_a)))
     started = time.perf_counter()
+    n_sel = selection_anchors if selection_anchors else None
     fits = rb.fit_all(samples, regressors, verbose=verbose,
-                      min_relative_improvement=min_improvement)
+                      min_relative_improvement=min_improvement,
+                      selection_anchors_n=n_sel, keep_anchors=[reference])
+    if n_sel is not None:
+        print(f"terms selected on {min(n_sel, samples.anchor.nunique())}-anchor subset "
+              f"(whole anchors, every chain), refitted on all rows", flush=True)
     print(f"selection {time.perf_counter() - started:.0f} s", flush=True)
 
     axes = rb.grid_axes(samples)
@@ -147,6 +153,9 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
         "regressors": regressors.as_dict(),
         "reference_trim_state": trim_state,
         "partial_sweep": partial,
+        "term_selection": ("all anchors" if not selection_anchors else
+                           f"~{selection_anchors} whole anchors evenly spread over every chain "
+                           "(incl. the reference); selected terms refitted on all rows"),
         "anchors_included": included,
         "anchors_missing": sorted(set(expected) - set(included)),
         "reference_anchor_full_sweep": ideal,
@@ -189,11 +198,16 @@ def main() -> None:
     parser.add_argument("--min-improvement", type=float, default=1e-3,
                         help="relative CV gain a term must bring to enter")
     parser.add_argument("--note", default="", help="free text stored as provenance.note")
+    parser.add_argument("--selection-anchors", type=int, default=120,
+                        help="select the terms on about this many whole anchors (evenly "
+                             "spread over every chain), then refit them on all rows; "
+                             "0 = select on all anchors (slow: grows faster than the data)")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     coeffs, report = identify(args.kite, args.fidelity, args.sweep, args.reference_anchor,
-                              args.min_improvement, args.verbose, args.note)
+                              args.min_improvement, args.verbose, args.note,
+                              args.selection_anchors)
     fidelity = coeffs["provenance"]["fidelity"]
     out = args.out or (ROOT / "results" / args.kite / "identification" / fidelity / "rom_6dof"
                        / "kite_6dof_coeffs.json")

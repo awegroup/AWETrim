@@ -23,6 +23,12 @@
   coefficients only get terms odd in (beta, u_s, p_hat, r_hat), so the mirror symmetry
   is exact. Rigid-body block from the anchor's node masses (the sweep's system file),
   KCU drag areas, added mass `2 m_wing` normal to the canopy (flat-plate cross-check).
+- Term selection on a subset (`--selection-anchors`, default 120): the terms are
+  selected on about that many whole anchors spread evenly over every chain (always
+  with the reference anchor, every alpha / beta / rate line intact), then refitted on
+  all rows (`fit_all(selection_anchors_n=...)`, `refit_terms`). The selection's cost
+  grows faster than the data (37 anchors 4 min, 115 anchors 17 min); the refit does
+  not. `0` selects on all anchors. Recorded as `provenance.term_selection`.
 - Runs on a perturbation stage still in progress (read only; `provenance.partial_sweep`,
   `anchors_included`); such a file is for trials only. Built from simulations only.
 
