@@ -124,20 +124,19 @@ How they are built:
    input), its loads and inflow in the fixed frame, its inputs at the CoM.
 2. **Coefficients** from the dimensional loads (VSM's own `cmx/cmy/cmz` all
    use `q S c_max`): forces on `q S`, `Cl, Cn` on `q S b`, `Cm` on `q S c`.
-3. **Terms** of each coefficient by forward selection then backward
-   elimination on the cross-validation RMSE, folds by anchor
-   (`aero_polynomial.select_model`, the machinery of the point-mass ROM). The
-   library: monomials of degree <= 3 in at most two of (alpha, beta, u_p, u_s,
-   v_a); hinges `max(alpha - alpha_k, 0)` at fixed knots for the stall; terms
-   linear in one rate (never with beta: the rate tables have no beta axis).
-   Lateral coefficients (`CY, Cl, Cn`) only get terms odd in (beta, u_s,
-   p_hat, r_hat) together and no constant, the longitudinal ones only even
-   terms: the mirror symmetry of the kite holds exactly although the sweep
-   steers to one side only. `fits` lists every selected term, coefficient, CV
-   RMSE and the selection path.
-4. **Tables**: the selected models sampled onto the grids (smoothing VSM's
-   noise and filling untested combinations); the rate tables are the models'
-   rate terms.
+3. **Model**: stability derivatives in the style of Malz et al. (2019), lateral
+   and longitudinal, fitted by weighted least squares with the trims weighted
+   (the default; `provenance.lateral_model`, `provenance.longitudinal_model`).
+   The structure, the fit and every departure from Malz are explained in
+   `kite_6dof_model_structure.md`. The older model, a polynomial per coefficient
+   selected by cross-validation (`aero_polynomial.select_model`, folds by
+   anchor; `--lateral-model polynomial`, `--longitudinal-model polynomial`),
+   stays selectable; its terms are listed in `fits`. Either way the mirror
+   symmetry is exact: lateral terms are odd in (beta, u_s, p_hat, r_hat),
+   longitudinal ones even.
+4. **Tables**: the model sampled onto the grids; the rate tables are its
+   rate derivatives. The rates enter linearly and never with beta (the rate
+   tables have no beta axis).
 
 ### `validity`
 
@@ -182,11 +181,9 @@ trials only.
   them; trust the tables least there.
 * Non-converged VSM solves are dropped; check `coverage` before relying on a
   rate derivative.
-* One model per coefficient over the whole sweep, selected on the CV RMSE: the
-  large alpha and stall variations dominate that score, so small terms such as
-  the rate derivatives are fitted where they matter to it. Compare
-  `fits` and the sweep's own rows near a trim before trusting a damping
-  derivative there.
+* The file is linear in the rates. In powered hard turns the sweep's loads curve
+  in the yaw rate; the tables carry that only along the steady-turn line
+  (`kite_6dof_model_structure.md`, Sec. 6).
 * v_a is the load proxy across anchors; within an anchor the shape is frozen,
   and a pitch rate about the CoM changes the CoM's v_a without changing the
   shape. The rate and v_a terms share that variation.
