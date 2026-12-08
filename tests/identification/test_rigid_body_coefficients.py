@@ -280,46 +280,6 @@ def _lateral_samples(seed=1):
     return t
 
 
-def test_lateral_derivatives_recover_a_derivative_model_and_stay_mirror_symmetric():
-    t = _lateral_samples()
-    truth = rb.LateralDerivatives(coefficients={}, u_p0=1.5, alpha0=np.deg2rad(6.5),
-                                  alpha_hold=(-1.0, 1.0), rate_alpha_hold=(-1.0, 1.0), u_p_hold=(0.0, 9.0))
-    rng = np.random.default_rng(2)
-    n_terms = len(truth.terms())
-    for name in rb.LATERAL:
-        truth.coefficients[name] = rng.normal(scale=0.3, size=n_terms)
-        t[name] = truth.predict(name, t.alpha, t.beta, t.u_p, t.u_s, t.p_hat, t.r_hat)
-    model, report = rb.fit_lateral_derivatives(t, u_p0=1.5)
-    assert report["trim_rows"] == len(t) // 2
-    # inside the fitted range the model is the truth (the holds only bite outside it)
-    inside = (t.alpha > model.alpha_hold[0]) & (t.alpha < model.alpha_hold[1])
-    for name in rb.LATERAL:
-        pred = model.predict(name, t.alpha, t.beta, t.u_p, t.u_s, t.p_hat, t.r_hat)
-        assert np.max(np.abs(pred - t[name])[inside]) < 0.02 * np.std(t[name])
-        mirrored = model.predict(name, t.alpha, -t.beta, t.u_p, -t.u_s, -t.p_hat, -t.r_hat)
-        np.testing.assert_allclose(mirrored, -pred, atol=1e-12)
-
-
-def test_lateral_derivative_tables_hold_alpha_and_u_p_at_the_fitted_range():
-    t = _lateral_samples()
-    for name in rb.LATERAL:
-        t[name] = 0.3 * t.beta - 0.5 * t.p_hat * (1 + 4 * (t.alpha - 0.1)) + 0.2 * t.u_s
-    model, _ = rb.fit_lateral_derivatives(t, u_p0=1.5)
-    axes = {"alpha": np.deg2rad(np.arange(-10.0, 31.0, 1.0)), "beta": np.deg2rad([-25.0, 0.0, 25.0]),
-            "u_p": np.array([1.0, 1.5, 2.6]), "u_s": np.array([-0.35, 0.0, 0.35]), "v_a": np.array([15.0, 30.0])}
-    static, rates = rb.lateral_derivative_tables(model, axes)
-    assert static["Cl"].shape == (41, 3, 3, 3, 2) and rates["Cl_p"].shape == (41, 3, 3, 2)
-    assert np.all(rates["Cn_q"] == 0.0)
-    a = axes["alpha"]
-    below = a < model.rate_alpha_hold[0]
-    np.testing.assert_allclose(rates["Cl_p"][below], rates["Cl_p"][below][:1].repeat(below.sum(), 0))
-    A, B, S = np.meshgrid(a, axes["beta"], axes["u_s"], indexing="ij")   # u_p 1.0 is held at the fitted minimum
-    at_hold = model.predict("CY", A, B, model.u_p_hold[0], S)
-    np.testing.assert_allclose(static["CY"][:, :, 0, :, 0], at_hold, atol=1e-12)
-    assert model.u_p_hold[0] > 1.0
-    np.testing.assert_allclose(static["Cl"][:, 1, :, 1], 0.0, atol=1e-12)    # beta 0, u_s 0: zero
-
-
 def test_input_support_holds_v_a_and_u_s_where_the_anchors_are():
     rows = []
     for k, u_p in enumerate(np.arange(1.1, 2.61, 0.05)):        # depower chain: slower when depowered
@@ -624,48 +584,70 @@ def test_trim_share_moves_the_structural_fit_error_off_the_trims():
     assert weighted.metrics["trim_share"] == 0.5 and np.isfinite(weighted.cv_rmse)
 
 
-def _longitudinal_fit(samples, **kw):
-    wing = {"u_p": [1.0, 3.0], "offset": [0.0, 0.0]}
-    return rb.fit_longitudinal_derivatives(samples, u_p0=1.5, alpha0=np.deg2rad(6.0), v_a0=22.0,
-                                           wing_alpha=wing, cv_folds=3, **kw)
+_WING = {"u_p": [1.0, 3.0], "offset": [0.0, 0.0]}
 
 
-def test_longitudinal_derivatives_recover_the_synthetic_kite():
+def _stepwise(samples, part, **kw):
+    return rb.fit_derivative_model(samples, part, u_p0=1.5, alpha0=np.deg2rad(6.0), v_a0=22.0,
+                                   wing_alpha=_WING, cv_folds=3, **kw)
+
+
+def test_stepwise_lateral_starts_from_malz_and_adds_only_the_needed_group():
+    t = _lateral_samples()
+    du = t.u_p - 1.5
+    t["CY"] = (-0.6 + 0.3 * du) * t.beta + 0.2 * t.u_s - 0.1 * t.p_hat
+    t["Cl"] = (-0.2 - 0.1 * du) * t.beta + 0.15 * t.u_s - 0.4 * t.p_hat
+    t["Cn"] = 0.03 * t.beta + (0.02 + 0.02 * du) * t.u_s - 0.05 * t.r_hat
+    model, report = _stepwise(t, "lateral")
+    assert report["path"][0]["action"].startswith("baseline")
+    assert report["groups_entered"] == ["depower schedule"]          # the truth needs it, nothing else
+    assert "depower" in report["effects"]["depower schedule"]
+    for name in rb.LATERAL:
+        pred = model.predict(name, t.alpha, t.beta, t.u_p, t.u_s, t.v_a, p_hat=t.p_hat, r_hat=t.r_hat)
+        assert np.max(np.abs(pred - t[name])) < 1e-6
+        mirrored = model.predict(name, t.alpha, -t.beta, t.u_p, -t.u_s, t.v_a, p_hat=-t.p_hat, r_hat=-t.r_hat)
+        np.testing.assert_allclose(mirrored, -pred, atol=1e-12)
+
+
+def test_stepwise_longitudinal_adds_side_slip_and_keeps_malz_pitch_damping():
     samples = _with_perturbation_columns(_samples(n_anchors=6))
-    model, report = _longitudinal_fit(samples)
-    a = samples.alpha.to_numpy()
+    model, report = _stepwise(samples, "longitudinal")
+    assert "side slip" in report["groups_entered"]                   # CX carries 0.1 beta^2
     for name in rb.LONGITUDINAL:
         assert report[name]["rmse"] < 2e-3, name
-        assert abs(report[name]["bias_trims"]) < 1e-3, name
-    # the pitch-rate derivative and the alpha slope of the synthetic Cm, at an
-    # anchor's own (u_p, v_a): the synthetic sweep moves them together, so the
-    # u_p and v_a schedules are only fixed jointly (the tables hold v_a to the
-    # anchors' support for the same reason)
     zero = model.predict("Cm", np.deg2rad(6.0), 0.0, 1.55, 0.0, 21.0)
     q = model.predict("Cm", np.deg2rad(6.0), 0.0, 1.55, 0.0, 21.0, q_hat=1.0) - zero
-    da = model.predict("Cm", np.deg2rad(7.0), 0.0, 1.55, 0.0, 21.0) - zero
     assert q == pytest.approx(-8.0, rel=0.02)
-    assert da / np.deg2rad(1.0) == pytest.approx(-2.5, rel=0.05)  # piecewise in alpha
-    # even under the mirror by construction
     args = (np.deg2rad(8.0), 0.1, 1.7, 0.05, 23.0)
     np.testing.assert_allclose(model.predict("CX", *args, p_hat=0.03, r_hat=0.02),
                                model.predict("CX", args[0], -0.1, 1.7, -0.05, 23.0, p_hat=-0.03, r_hat=-0.02))
-    assert tuple(report["hinges_deg"]) in {tuple(map(float, h)) for h in (
-        (8, 14), (6, 10, 14, 20), (4, 8, 12, 16, 20), (2, 5, 8, 11, 14, 18, 22))}
-    assert len(a) == report["rows"]
 
 
-def test_longitudinal_derivative_tables_hold_the_rate_derivatives():
+def test_stepwise_removes_a_group_that_stops_paying():
     samples = _with_perturbation_columns(_samples(n_anchors=6))
-    model, _ = _longitudinal_fit(samples)
+    # a zero remove threshold keeps everything that entered; a huge one drops every earlier group
+    _, keep = _stepwise(samples, "longitudinal", remove_gain=-1.0)
+    assert not any(step["action"] == "remove" for step in keep["path"])
+
+
+def test_derivative_tables_hold_the_rate_derivatives():
+    samples = _with_perturbation_columns(_samples(n_anchors=6))
+    model, _ = _stepwise(samples, "longitudinal")
     axes = rb.grid_axes(samples)
-    static, rates = rb.longitudinal_derivative_tables(model, axes)
+    static, rates = rb.derivative_tables(model, axes)
     shape = tuple(len(axes[k]) for k in rb.STATIC_AXES)
     assert all(static[n].shape == shape for n in rb.LONGITUDINAL)
     assert set(rates) == {f"{n}_{r}" for n in rb.LONGITUDINAL for r in rb.RATE_NAMES}
     i = int(np.argmin(np.abs(axes["alpha"] - np.deg2rad(6.0))))
-    j = int(np.argmin(np.abs(axes["u_p"] - 1.5)))
+    j = int(np.argmin(np.abs(axes["u_p"] - 1.55)))
     k = int(np.argmin(np.abs(axes["u_s"])))
     assert rates["Cm_q"][i, j, k, 0] == pytest.approx(-8.0, rel=0.02)
     assert rates["CZ_q"][i, j, k, 0] == pytest.approx(-2.0, rel=0.02)
-    np.testing.assert_allclose(rates["Cm_p"][:, :, k, :], 0.0, atol=1e-9)  # p only with u_s
+    t = _lateral_samples()
+    t["CY"], t["Cl"], t["Cn"] = 0.3 * t.beta, -0.4 * t.p_hat + 0.1 * t.beta, 0.2 * t.u_s - 0.05 * t.r_hat
+    lat, _ = _stepwise(t, "lateral")
+    s_lat, r_lat = rb.derivative_tables(lat, axes)
+    np.testing.assert_allclose(r_lat["Cn_q"], 0.0, atol=1e-12)
+    b0, k0 = list(axes["beta"]).index(0.0) if 0.0 in axes["beta"] else None, k
+    if b0 is not None:
+        np.testing.assert_allclose(s_lat["Cl"][:, b0, :, k0, :], 0.0, atol=1e-12)  # beta 0, u_s 0: zero

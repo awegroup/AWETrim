@@ -78,8 +78,8 @@ def n_ribs(kite_dir: Path, spec: dict) -> int:
 def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str | None,
              min_improvement: float, verbose: bool, note: str = "",
              selection_anchors: int | None = 120,
-             lateral_model: str = "derivatives", trim_share: float = 0.2,
-             longitudinal_model: str = "derivatives") -> tuple[dict, dict]:
+             lateral_model: str = "stepwise", trim_share: float = 0.2,
+             longitudinal_model: str = "stepwise") -> tuple[dict, dict]:
     kite_dir = ROOT / "data" / kite
     yaml_file = kite_dir / "identification.yaml"
     fidelity, spec = ds.identification_settings(yaml_file, "sweep", fidelity)
@@ -159,35 +159,28 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
     # the rate rows exist only over this alpha range: no alpha x rate extrapolation
     rate_alpha = rb.rate_alpha_range(samples)
     rates = rb.hold_rate_alpha(rb.rate_tables(fits, axes, regressors, support), axes, rate_alpha)
-    lateral = None
-    if lateral_model == "derivatives":
-        # CY, Cl, Cn as stability derivatives (Malz-style): a flexible
-        # polynomial fits the rows better but gets the ratios that set the
-        # turn and the lateral modes wrong between the anchors, and extrapolates
-        lateral, lateral_report = rb.fit_lateral_derivatives(samples, u_p0=trim_state["u_p"],
-                                                             alpha0=trim_state["alpha"])
-        lat_static, lat_rates = rb.lateral_derivative_tables(lateral, axes)
-        static.update(lat_static)
-        rates.update(lat_rates)
-        print("lateral derivatives: " + ", ".join(
-            f"{n} RMSE {lateral_report[n]['rmse']:.4g} (trims {lateral_report[n]['rmse_trims']:.3g})"
-            for n in rb.LATERAL), flush=True)
     wing_alpha = rb.wing_alpha_block(samples, trims)
-    longitudinal = None
-    if longitudinal_model == "derivatives":
-        # CX, CZ, Cm as stability derivatives too: the polynomial, selected
-        # over every row (half of them the alpha sweep, a quarter past the
-        # stall), missed the trims by up to ~20 % in drag at high depower
-        longitudinal, longitudinal_report = rb.fit_longitudinal_derivatives(
-            samples, u_p0=trim_state["u_p"], alpha0=trim_state["alpha"],
-            v_a0=float(np.median(samples.v_a)), wing_alpha=wing_alpha)
-        lon_static, lon_rates = rb.longitudinal_derivative_tables(longitudinal, axes, support)
-        static.update(lon_static)
-        rates.update(rb.hold_rate_alpha(lon_rates, axes, rate_alpha))
-        print(f"longitudinal derivatives (hinges {longitudinal_report['hinges_deg']} deg wing alpha): "
-              + ", ".join(f"{n} RMSE {longitudinal_report[n]['rmse']:.4g} CV {longitudinal_report[n]['cv_rmse']:.4g} "
-                          f"(trims {longitudinal_report[n]['rmse_trims']:.3g}, bias {longitudinal_report[n]['bias_trims']:+.2g})"
-                          for n in rb.LONGITUDINAL), flush=True)
+    # Stability derivatives: Malz et al.'s (2019) AP2 structure as the baseline,
+    # term groups tied to one physical effect each entering (and leaving) by
+    # stepwise regression on held-out anchors (rigid_body_coefficients
+    # .fit_derivative_model; docs/identification/kite_6dof_model_structure.md)
+    derivative_models = {}
+    for part, choice in (("lateral", lateral_model), ("longitudinal", longitudinal_model)):
+        if choice != "stepwise":
+            continue
+        model, part_report = rb.fit_derivative_model(
+            samples, part, u_p0=trim_state["u_p"], alpha0=trim_state["alpha"],
+            v_a0=float(np.median(samples.v_a)), wing_alpha=wing_alpha, verbose=verbose)
+        part_static, part_rates = rb.derivative_tables(model, axes, support)
+        static.update(part_static)
+        rates.update(rb.hold_rate_alpha(part_rates, axes, rate_alpha))
+        derivative_models[part] = {**model.as_dict(), "fit": part_report}
+        print(f"{part}: Malz baseline + {part_report['groups_entered'] or 'nothing'} "
+              f"({len(model.terms)} terms per coefficient)", flush=True)
+        for n in model.names:
+            r = part_report[n]
+            print(f"  {n}: CV RMSE {r['cv_rmse']:.4g} (held-out trims {r['cv_rmse_trims']:.4g}), "
+                  f"trims {r['rmse_trims']:.3g}, bias {r['bias_trims']:+.2g}", flush=True)
     provenance = {
         "awetrim_commit": git_commit(),
         "sweep_config_sha256": rb.config_hash(spec),
@@ -201,11 +194,8 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
         "term_selection": ("all anchors" if not selection_anchors else
                            f"~{selection_anchors} whole anchors evenly spread over every chain "
                            "(incl. the reference); selected terms refitted on all rows"),
-        "lateral_model": ({**lateral.as_dict(), "fit": lateral_report} if lateral is not None
-                          else "polynomial (as the longitudinal coefficients)"),
-        "longitudinal_model": ({**longitudinal.as_dict(), "fit": longitudinal_report}
-                               if longitudinal is not None
-                               else "polynomial (selected terms, see fits)"),
+        "lateral_model": derivative_models.get("lateral", "polynomial (selected terms, see fits)"),
+        "longitudinal_model": derivative_models.get("longitudinal", "polynomial (selected terms, see fits)"),
         "trim_share": trim_share,
         "trim_fit": {n: {"rmse_trims": f.metrics.get("rmse_trims"), "bias_trims": f.metrics.get("bias_trims")}
                      for n, f in fits.items()},
@@ -259,14 +249,12 @@ def main() -> None:
                         help="select the terms on about this many whole anchors (evenly "
                              "spread over every chain), then refit them on all rows; "
                              "0 = select on all anchors (slow: grows faster than the data)")
-    parser.add_argument("--lateral-model", choices=("derivatives", "polynomial"),
-                        default="derivatives",
-                        help="CY, Cl, Cn as stability derivatives (Malz-style, default) or "
-                             "selected polynomials like CX, CZ, Cm")
-    parser.add_argument("--longitudinal-model", choices=("derivatives", "polynomial"),
-                        default="derivatives",
-                        help="CX, CZ, Cm as stability derivatives (Malz-style, default) or "
-                             "selected polynomials")
+    parser.add_argument("--lateral-model", choices=("stepwise", "polynomial"), default="stepwise",
+                        help="CY, Cl, Cn as stability derivatives, stepwise from Malz et al.'s "
+                             "baseline (default), or selected polynomials")
+    parser.add_argument("--longitudinal-model", choices=("stepwise", "polynomial"), default="stepwise",
+                        help="CX, CZ, Cm as stability derivatives, stepwise from Malz et al.'s "
+                             "baseline (default), or selected polynomials")
     parser.add_argument("--trim-share", type=float, default=0.2,
                         help="share of each anchor's weight its trim row carries in the final "
                              "least-squares fit of the polynomials (0 = unweighted); a share, so "

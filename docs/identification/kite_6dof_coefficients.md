@@ -124,10 +124,11 @@ How they are built:
    input), its loads and inflow in the fixed frame, its inputs at the CoM.
 2. **Coefficients** from the dimensional loads (VSM's own `cmx/cmy/cmz` all
    use `q S c_max`): forces on `q S`, `Cl, Cn` on `q S b`, `Cm` on `q S c`.
-3. **Model**: stability derivatives in the style of Malz et al. (2019), lateral
-   and longitudinal, fitted by weighted least squares with the trims weighted
-   (the default; `provenance.lateral_model`, `provenance.longitudinal_model`).
-   The structure, the fit and every departure from Malz are explained in
+3. **Model**: stability derivatives, starting from Malz et al.'s (2019) AP2
+   structure; term groups, each one physical effect, enter by stepwise
+   regression on held-out anchors (the default; `provenance.lateral_model`,
+   `provenance.longitudinal_model`, with the selection path). The method, the
+   groups, the path and every departure from Malz are in
    `kite_6dof_model_structure.md`. The older model, a polynomial per coefficient
    selected by cross-validation (`aero_polynomial.select_model`, folds by
    anchor; `--lateral-model polynomial`, `--longitudinal-model polynomial`),

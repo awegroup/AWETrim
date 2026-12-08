@@ -1167,62 +1167,169 @@ def fit_all(samples, regressors: Regressors, *, verbose: bool = False,
             for name in names}
 
 
-# ──────────────────────────────────────────── lateral stability derivatives
-#: Inputs of the derivative (Malz-style) lateral model: linear stability
-#: derivatives plus the cubic curvature in side slip and steering. All odd
-#: under the mirror, so the model is mirror-symmetric by construction.
-LATERAL_DERIVATIVE_INPUTS = ("beta", "beta3", "p_hat", "r_hat", "u_s", "u_s3")
-#: Each linear derivative is scheduled linearly on u_p and alpha.
-LATERAL_SCHEDULES = ("1", "u_p", "alpha")
+# ─────────────────────────── stability-derivative model (stepwise from Malz)
+#: The model of the coefficients (Malz et al. 2019 for the baseline; stepwise
+#: regression after Klein & Morelli 2006): ``C = sum_k c_k x_k(state) s_k(state)``,
+#: each term an INPUT times a SCHEDULE. The baseline is Malz's AP2 structure with
+#: the kite's controls in the place of the control surfaces; term groups, each tied
+#: to one physical effect, enter by forward selection on the prediction error of
+#: held-out anchors and leave again when they stop paying (``fit_derivative_model``).
 PERTURBATION_COLUMNS = ("d_alpha_deg", "d_beta_deg", "d_p_hat", "d_q_hat", "d_r_hat")
+LONGITUDINAL = ("CX", "CZ", "Cm")
+#: Spline knots (wing angle of attack [deg]) of the stall terms: first-order alpha
+#: splines (alpha_w - knot)_+ as in Klein & Morelli's regression models, placed on
+#: the WING's angle (depower rotates the wing inside the body; the stall stays at a
+#: wing angle).
+ALPHA_SPLINE_KNOTS_DEG = (2.0, 5.0, 8.0, 11.0, 14.0, 18.0, 22.0)
+_SPLINES = tuple(f"alpha_w_spline_{k:g}" for k in ALPHA_SPLINE_KNOTS_DEG)
+#: Malz et al. (2019), Eqs. (15), (16), (19), Table 2, with steering u_s for the
+#: aileron and rudder (lateral) and depower u_p for the elevator (longitudinal):
+#: every derivative quadratic in alpha.
+_A2 = ("1", "alpha", "alpha2")
+MALZ_BASELINE = {
+    "lateral": tuple((x, s) for x in ("beta", "p_hat", "r_hat", "u_s") for s in _A2),
+    "longitudinal": tuple((x, s) for x in ("1", "q_hat", "u_p") for s in _A2),
+}
+_PUA = ("1", "u_p", "alpha")
+#: The candidate term groups: ``name: (terms, physical effect)``.
+CANDIDATE_GROUPS = {
+    "lateral": {
+        "depower schedule": (
+            tuple((x, "u_p") for x in ("beta", "p_hat", "r_hat", "u_s")),
+            "depower changes the wing's incidence, billow and load, so every lateral "
+            "derivative changes with the power-tape length"),
+        "depower schedule, nonlinear": (
+            tuple((x, "u_p2") for x in ("beta", "p_hat", "r_hat", "u_s")),
+            "the derivatives move nonlinearly over the tape range"),
+        "side-slip saturation": (
+            (("beta3", "1"),),
+            "side force and roll moment saturate at large side slip (the sweep reaches 25 deg)"),
+        "steering saturation": (
+            (("u_s3", "1"),),
+            "the steering response saturates at hard steering"),
+        "steering x side slip": (
+            tuple((x, s) for x in ("u_s*beta2", "beta*u_s2") for s in ("1", "u_p")),
+            "hard steering twists the wing, which changes its side-slip derivatives"),
+        "steering x rates": (
+            tuple((x, s) for x in ("r_hat*u_s2", "p_hat*u_s2") for s in ("1", "u_p")),
+            "hard steering twists the wing, which changes its roll and yaw damping"),
+        "airspeed (load)": (
+            tuple((x, "v_a") for x in ("beta", "p_hat", "r_hat", "u_s")),
+            "the canopy deforms with the aerodynamic load"),
+    },
+    "longitudinal": {
+        "stall (alpha splines)": (
+            tuple((h, "1") for h in _SPLINES),
+            "the kite flies close to its stall and must be represented through it; "
+            "the splines sit at fixed wing angles of attack"),
+        "stall x depower": (
+            tuple((h, "u_p") for h in _SPLINES),
+            "the stall shape changes with the depowered geometry"),
+        "depower, nonlinear": (
+            (("1", "u_p2"), ("1", "u_p3"), ("alpha", "u_p2"), ("alpha", "u_p3")),
+            "the polar moves nonlinearly over the tape range (the pitch stiffness "
+            "about the bridle point changes several-fold)"),
+        "alpha^2 x depower": (
+            (("alpha2", "u_p"),),
+            "the polar's curvature changes with depower"),
+        "side slip": (
+            tuple(("beta2", s) for s in _PUA),
+            "side slip costs lift and adds drag (an even effect)"),
+        "side slip x steering": (
+            tuple(("beta*u_s", s) for s in _PUA),
+            "a steered, side-slipping wing loads its two halves differently"),
+        "steering": (
+            tuple(("u_s2", s) for s in _PUA),
+            "steering twists the wing: drag up, lift down (an even effect)"),
+        "steering, nonlinear": (
+            tuple(("u_s4", s) for s in _PUA),
+            "the steering deformation is not quadratic at hard steering"),
+        "rates x steering": (
+            tuple((x, s) for x in ("r_hat*u_s", "p_hat*u_s") for s in _PUA),
+            "in a turn the yaw and roll rates change the spanwise loading of the steered wing"),
+        "pitch damping x depower": (
+            (("q_hat", "u_p"),),
+            "the pitch damping changes with the depowered geometry"),
+        "airspeed (load)": (
+            (("1", "v_a"), ("alpha", "v_a")),
+            "the canopy deforms with the aerodynamic load"),
+    },
+}
+_RATE_INPUTS = ("p_hat", "q_hat", "r_hat", "r_hat*u_s", "p_hat*u_s", "r_hat*u_s2", "p_hat*u_s2")
 
 
 @dataclasses.dataclass
-class LateralDerivatives:
-    """CY, Cl, Cn as stability derivatives (Malz et al. 2019 style):
-    ``C = sum_k c_k x_k s_k`` over the inputs ``beta, beta^3, p_hat, r_hat,
-    u_s, u_s^3`` and the schedules ``1, u_p - u_p0, alpha - alpha0`` (the
-    cubic terms unscheduled). alpha and u_p are held at the range of the rows
-    the model was fitted on, and the rate derivatives' alpha at the range of
-    the rate rows: nothing is extrapolated."""
+class DerivativeModel:
+    """The coefficients of one side (``part``: ``"lateral"`` CY, Cl, Cn or
+    ``"longitudinal"`` CX, CZ, Cm) as ``sum_k c_k x_k s_k`` over ``terms``
+    (input, schedule). Inputs and schedules use ``alpha - alpha0``,
+    ``u_p - u_p0``, ``v_a - v_a0``; alpha, u_p and v_a are held at the fitted
+    rows' range and the rate terms' alpha at the rate rows' range. Lateral
+    inputs are odd and longitudinal ones even under the mirror
+    (beta, u_s, p, r -> minus): the symmetry holds by construction."""
 
+    part: str
+    terms: list
+    groups: list
     coefficients: dict
     u_p0: float
     alpha0: float
+    v_a0: float
     alpha_hold: tuple
     rate_alpha_hold: tuple
     u_p_hold: tuple
+    v_a_hold: tuple
+    wing_offset_u_p: tuple
+    wing_offset: tuple
 
-    @staticmethod
-    def terms() -> list[tuple[str, str]]:
-        return [(i, s) for i in LATERAL_DERIVATIVE_INPUTS for s in LATERAL_SCHEDULES
-                if not (i in ("beta3", "u_s3") and s != "1")]
+    @property
+    def names(self) -> tuple:
+        return LATERAL if self.part == "lateral" else LONGITUDINAL
 
-    def design(self, alpha, beta, u_p, u_s, p_hat=0.0, r_hat=0.0) -> np.ndarray:
-        alpha, beta, u_p, u_s, p_hat, r_hat = np.broadcast_arrays(
-            *(np.asarray(v, dtype=float) for v in (alpha, beta, u_p, u_s, p_hat, r_hat)))
-        sched = {"1": np.ones_like(alpha),
-                 "u_p": np.clip(u_p, *self.u_p_hold) - self.u_p0,
-                 "alpha": np.clip(alpha, *self.alpha_hold) - self.alpha0}
-        sched_rate = dict(sched, alpha=np.clip(alpha, *self.rate_alpha_hold) - self.alpha0)
-        x = {"beta": beta, "beta3": beta**3, "p_hat": p_hat, "r_hat": r_hat,
-             "u_s": u_s, "u_s3": u_s**3}
-        cols = [x[i] * (sched_rate if i in ("p_hat", "r_hat") else sched)[s]
-                for i, s in self.terms()]
-        return np.stack([c.ravel() for c in cols], axis=1)
+    def columns(self, alpha, beta, u_p, u_s, v_a, p_hat=0.0, q_hat=0.0, r_hat=0.0, terms=None) -> dict:
+        alpha, beta, u_p, u_s, v_a, p_hat, q_hat, r_hat = (
+            np.ravel(v) for v in np.broadcast_arrays(
+                *(np.asarray(v, dtype=float) for v in (alpha, beta, u_p, u_s, v_a, p_hat, q_hat, r_hat))))
+        held = np.clip(alpha, *self.alpha_hold)
+        up = np.clip(u_p, *self.u_p_hold)
+        a, u = held - self.alpha0, up - self.u_p0
+        a_rate = np.clip(alpha, *self.rate_alpha_hold) - self.alpha0
+        a_wing = held - np.interp(up, self.wing_offset_u_p, self.wing_offset)
+        x = {"1": np.ones_like(a), "alpha": a, "alpha2": a**2, "u_p": u,
+             "beta": beta, "beta2": beta**2, "beta3": beta**3,
+             "p_hat": p_hat, "q_hat": q_hat, "r_hat": r_hat,
+             "u_s": u_s, "u_s2": u_s**2, "u_s3": u_s**3, "u_s4": u_s**4,
+             "beta*u_s": beta * u_s, "u_s*beta2": u_s * beta**2, "beta*u_s2": beta * u_s**2,
+             "r_hat*u_s": r_hat * u_s, "p_hat*u_s": p_hat * u_s,
+             "r_hat*u_s2": r_hat * u_s**2, "p_hat*u_s2": p_hat * u_s**2}
+        for name, knot in zip(_SPLINES, ALPHA_SPLINE_KNOTS_DEG):
+            x[name] = np.maximum(a_wing - np.deg2rad(knot), 0.0)
+        s = {"1": np.ones_like(a), "u_p": u, "u_p2": u**2, "u_p3": u**3,
+             "alpha": a, "alpha2": a**2, "v_a": np.clip(v_a, *self.v_a_hold) - self.v_a0}
+        s_rate = dict(s, alpha=a_rate, alpha2=a_rate**2)
+        return {(i, k): x[i] * (s_rate if i in _RATE_INPUTS else s)[k]
+                for i, k in (self.terms if terms is None else terms)}
 
-    def predict(self, name, alpha, beta, u_p, u_s, p_hat=0.0, r_hat=0.0) -> np.ndarray:
-        shape = np.broadcast(*(np.asarray(v) for v in (alpha, beta, u_p, u_s, p_hat, r_hat))).shape
-        return (self.design(alpha, beta, u_p, u_s, p_hat, r_hat)
+    def design(self, *state, **rates) -> np.ndarray:
+        cols = self.columns(*state, **rates)
+        return np.stack([cols[t] for t in self.terms], axis=1)
+
+    def predict(self, name, alpha, beta, u_p, u_s, v_a, p_hat=0.0, q_hat=0.0, r_hat=0.0) -> np.ndarray:
+        shape = np.broadcast(*(np.asarray(v) for v in (alpha, beta, u_p, u_s, v_a, p_hat, q_hat,
+                                                       r_hat))).shape
+        return (self.design(alpha, beta, u_p, u_s, v_a, p_hat=p_hat, q_hat=q_hat, r_hat=r_hat)
                 @ np.asarray(self.coefficients[name])).reshape(shape)
 
     def as_dict(self) -> dict:
-        return {"model": "stability derivatives (Malz et al. 2019 style)",
-                "terms": [f"{i}*{s}" for i, s in self.terms()],
-                "u_p0": self.u_p0, "alpha0": self.alpha0,
+        return {"model": "stability derivatives: Malz et al. 2019 baseline, term groups by "
+                         "stepwise regression (Klein & Morelli 2006) on held-out anchors",
+                "part": self.part, "groups": list(self.groups),
+                "terms": [f"{i}*{s}" for i, s in self.terms],
+                "u_p0": self.u_p0, "alpha0": self.alpha0, "v_a0": self.v_a0,
                 "alpha_hold": list(self.alpha_hold), "rate_alpha_hold": list(self.rate_alpha_hold),
-                "u_p_hold": list(self.u_p_hold),
-                "coefficients": {k: [float(c) for c in v] for k, v in self.coefficients.items()}}
+                "u_p_hold": list(self.u_p_hold), "v_a_hold": list(self.v_a_hold),
+                "alpha_spline_knots_wing_deg": list(ALPHA_SPLINE_KNOTS_DEG),
+                "coefficients": {k: np.asarray(v).tolist() for k, v in self.coefficients.items()}}
 
 
 def _rate_rows(samples):
@@ -1242,241 +1349,174 @@ def rate_alpha_range(samples, quantiles=(0.02, 0.98)) -> tuple[float, float]:
     return float(alpha.quantile(quantiles[0])), float(alpha.quantile(quantiles[1]))
 
 
-def fit_lateral_derivatives(samples, *, u_p0: float, alpha0: float = np.deg2rad(6.5),
-                            max_d_alpha_deg: float = 6.0, max_rate: float = 0.1,
-                            trim_weight: float = 20.0) -> tuple[LateralDerivatives, dict]:
-    """:class:`LateralDerivatives` by least squares on the near-trim rows
-    (``|d_alpha| <= max_d_alpha_deg``, every side-slip line, single rates up to
-    ``max_rate``, no pitch rate) with their mirror images; the trims (all
-    perturbations zero, the steady turns that set the turn rate) weighted
-    ``trim_weight``. Without the perturbation columns every row enters."""
-    rows = samples
-    if all(c in samples for c in PERTURBATION_COLUMNS):
-        keep = ((samples.d_alpha_deg.abs() <= max_d_alpha_deg) & (samples.d_q_hat == 0)
-                & (samples.d_p_hat.abs() <= max_rate) & (samples.d_r_hat.abs() <= max_rate))
-        rows = samples[keep]
-        trim = (rows[list(PERTURBATION_COLUMNS)] == 0).all(axis=1).to_numpy()
-    else:
-        trim = np.zeros(len(rows), dtype=bool)
-    rows = rows.reset_index(drop=True)
-    lo, hi = rows.alpha.quantile(0.01), rows.alpha.quantile(0.99)
-    model = LateralDerivatives(
-        coefficients={}, u_p0=float(u_p0), alpha0=float(alpha0),
-        alpha_hold=(float(lo), float(hi)), rate_alpha_hold=rate_alpha_range(samples),
-        u_p_hold=(float(rows.u_p.min()), float(rows.u_p.max())))
-    a, b, up, us, p, r = (rows[k].to_numpy(dtype=float)
-                          for k in ("alpha", "beta", "u_p", "u_s", "p_hat", "r_hat"))
-    X = model.design(a, b, up, us, p, r)
-    Xm = model.design(a, -b, up, -us, -p, -r)
-    w = np.sqrt(np.where(trim, trim_weight, 1.0))
-    report = {"rows": int(len(rows)), "trim_rows": int(trim.sum()), "trim_weight": trim_weight}
-    for name in LATERAL:
-        y = rows[name].to_numpy(dtype=float)
-        A = np.vstack([X, Xm]) * np.concatenate([w, w])[:, None]
-        c, *_ = np.linalg.lstsq(A, np.concatenate([y, -y]) * np.concatenate([w, w]), rcond=None)
-        model.coefficients[name] = c
-        res = y - X @ c
-        report[name] = {"rmse": float(np.sqrt(np.mean(res**2))), "y_std": float(np.std(y)),
-                        "rmse_trims": float(np.sqrt(np.mean(res[trim]**2))) if trim.any() else None}
-    return model, report
+def derivative_model_rows(samples, part: str, *, max_d_alpha_deg: float = 8.0,
+                          max_rate: float = 0.1):
+    """The rows a side is fitted on. The rates only up to ``max_rate`` from the
+    trim: a derivative is a local slope, and past about 0.1 the sweep's loads
+    curve in the rates (hard turns), which a model linear in the rates cannot
+    follow; fitted anyway, those rows pull the whole model, trims included.
+    Longitudinal: every alpha and side slip (the coefficients must hold through
+    the stall). Lateral: near the trims' alpha (``|d_alpha| <= max_d_alpha_deg``)
+    and no pitch rate, where the derivative expansion applies."""
+    if not all(c in samples for c in PERTURBATION_COLUMNS):
+        return samples.reset_index(drop=True)
+    keep = ((samples.d_p_hat.abs() <= max_rate + 1e-12) & (samples.d_q_hat.abs() <= max_rate + 1e-12)
+            & (samples.d_r_hat.abs() <= max_rate + 1e-12))
+    if part == "lateral":
+        keep &= (samples.d_alpha_deg.abs() <= max_d_alpha_deg) & (samples.d_q_hat == 0)
+    return samples[keep].reset_index(drop=True)
 
 
-def lateral_derivative_tables(model: LateralDerivatives, axes: Mapping) -> tuple[dict, dict]:
-    """``(static, rates)``: CY, Cl, Cn of ``model`` on the ``STATIC_AXES``
-    grid and their p / q / r derivatives on the ``RATE_AXES`` grid (q zero:
-    no lateral term in the pitch rate), to replace the polynomial ones."""
-    g = np.meshgrid(*(np.asarray(axes[k], dtype=float) for k in STATIC_AXES), indexing="ij")
-    G = dict(zip(STATIC_AXES, g))
-    static = {name: model.predict(name, G["alpha"], G["beta"], G["u_p"], G["u_s"]) for name in LATERAL}
-    gr = np.meshgrid(*(np.asarray(axes[k], dtype=float) for k in RATE_AXES), indexing="ij")
-    R = dict(zip(RATE_AXES, gr))
-    rates = {}
-    for name in LATERAL:
-        rates[f"{name}_p"] = model.predict(name, R["alpha"], 0.0, R["u_p"], 0.0, p_hat=1.0)
-        rates[f"{name}_q"] = np.zeros(gr[0].shape)
-        rates[f"{name}_r"] = model.predict(name, R["alpha"], 0.0, R["u_p"], 0.0, r_hat=1.0)
-    return static, rates
+def fit_derivative_model(samples, part: str, *, u_p0: float, alpha0: float, v_a0: float,
+                         wing_alpha: Mapping, trim_weight: float = 20.0, min_gain: float = 0.03,
+                         remove_gain: float = 0.015, cv_folds: int = 5, cv_seed: int = 0,
+                         max_steps: int = 30, rows_kw: Mapping | None = None,
+                         verbose: bool = False) -> tuple[DerivativeModel, dict]:
+    """Stepwise regression of one side's coefficients from Malz's baseline.
 
-
-# ─────────────────────────────────────── longitudinal stability derivatives
-LONGITUDINAL = ("CX", "CZ", "Cm")
-#: Inputs of the derivative (Malz-style) longitudinal model, all even under the
-#: mirror (beta, u_s, p, r -> minus): the trim value ("1"), alpha - alpha0 and
-#: its square, hinges max(alpha_wing - hinge, 0) in the WING's angle of attack
-#: (depower rotates the wing inside the body; the stall stays at a wing angle;
-#: with several hinges the alpha curve is piecewise, as an aircraft's alpha
-#: tables), the pitch rate and the even products of the lateral inputs. Rates
-#: enter linearly and never with beta (the rate tables' format).
-LONGITUDINAL_DERIVATIVE_INPUTS = ("1", "a", "a2", "q_hat", "beta2", "u_s2", "u_s4",
-                                  "beta_u_s", "r_hat_u_s", "p_hat_u_s")
-#: Hard steering deforms the wing (the steering-tape twist): its longitudinal
-#: effect is not quadratic in u_s and depends on depower and alpha.
-LONGITUDINAL_STEERING_SCHEDULES = ("1", "u_p", "u_p2", "alpha", "alpha2")
-#: Schedules of the hinge terms (and alpha^2).
-LONGITUDINAL_HINGE_SCHEDULES = ("1", "u_p", "u_p2")
-#: The trim value and the alpha slope move strongly and not linearly with the
-#: depower (the pitch stiffness about the bridle point goes from ~-1.3 to
-#: ~-6.2 /rad over the tape range): cubic in u_p and linear in v_a.
-LONGITUDINAL_RICH_SCHEDULES = ("1", "u_p", "u_p2", "u_p3", "v_a")
-LONGITUDINAL_SCHEDULES = ("1", "u_p", "alpha")
-_LONGITUDINAL_RATE_INPUTS = ("q_hat", "r_hat_u_s", "p_hat_u_s")
-
-
-@dataclasses.dataclass
-class LongitudinalDerivatives:
-    """CX, CZ, Cm as stability derivatives (Malz et al. 2019 style, as
-    :class:`LateralDerivatives`): ``C = sum_k c_k x_k s_k`` over
-    ``LONGITUDINAL_DERIVATIVE_INPUTS`` and their schedules. The trim value
-    and the alpha slope use ``LONGITUDINAL_RICH_SCHEDULES``, the alpha^2 and
-    hinge terms ``LONGITUDINAL_HINGE_SCHEDULES``, the rest ``1, u_p - u_p0,
-    alpha - alpha0``. alpha, u_p and v_a are held at the fitted rows' range
-    and the rate terms' alpha at the rate rows' range: nothing is
-    extrapolated."""
-
-    coefficients: dict
-    u_p0: float
-    alpha0: float
-    v_a0: float
-    alpha_hold: tuple
-    rate_alpha_hold: tuple
-    u_p_hold: tuple
-    v_a_hold: tuple
-    wing_offset_u_p: tuple
-    wing_offset: tuple
-    hinges: tuple
-
-    def terms(self) -> list[tuple[str, str]]:
-        inputs = list(LONGITUDINAL_DERIVATIVE_INPUTS[:3]) + [f"h{k + 1}" for k in range(len(self.hinges))] \
-            + list(LONGITUDINAL_DERIVATIVE_INPUTS[3:])
-        out = []
-        for i in inputs:
-            if i in ("1", "a"):
-                schedules = LONGITUDINAL_RICH_SCHEDULES
-            elif i == "a2" or i.startswith("h"):
-                schedules = LONGITUDINAL_HINGE_SCHEDULES
-            elif i in ("u_s2", "u_s4"):
-                schedules = LONGITUDINAL_STEERING_SCHEDULES
-            else:
-                schedules = LONGITUDINAL_SCHEDULES
-            out += [(i, s) for s in schedules]
-        return out
-
-    def design(self, alpha, beta, u_p, u_s, v_a, p_hat=0.0, q_hat=0.0, r_hat=0.0) -> np.ndarray:
-        alpha, beta, u_p, u_s, v_a, p_hat, q_hat, r_hat = np.broadcast_arrays(
-            *(np.asarray(v, dtype=float) for v in (alpha, beta, u_p, u_s, v_a, p_hat, q_hat, r_hat)))
-        held = np.clip(alpha, *self.alpha_hold)
-        up = np.clip(u_p, *self.u_p_hold)
-        a = held - self.alpha0
-        a_rate = np.clip(alpha, *self.rate_alpha_hold) - self.alpha0
-        a_wing = held - np.interp(up, self.wing_offset_u_p, self.wing_offset)
-        u = up - self.u_p0
-        sched = {"1": np.ones_like(a), "u_p": u, "u_p2": u**2, "u_p3": u**3,
-                 "v_a": np.clip(v_a, *self.v_a_hold) - self.v_a0, "alpha": a, "alpha2": a**2}
-        sched_rate = dict(sched, alpha=a_rate)
-        x = {"1": np.ones_like(a), "a": a, "a2": a**2,
-             **{f"h{k + 1}": np.maximum(a_wing - h, 0.0) for k, h in enumerate(self.hinges)},
-             "q_hat": q_hat, "beta2": beta**2, "u_s2": u_s**2, "u_s4": u_s**4, "beta_u_s": beta * u_s,
-             "r_hat_u_s": r_hat * u_s, "p_hat_u_s": p_hat * u_s}
-        cols = [x[i] * (sched_rate if i in _LONGITUDINAL_RATE_INPUTS else sched)[s]
-                for i, s in self.terms()]
-        return np.stack([c.ravel() for c in cols], axis=1)
-
-    def predict(self, name, alpha, beta, u_p, u_s, v_a, p_hat=0.0, q_hat=0.0, r_hat=0.0) -> np.ndarray:
-        shape = np.broadcast(*(np.asarray(v) for v in (alpha, beta, u_p, u_s, v_a, p_hat, q_hat,
-                                                       r_hat))).shape
-        return (self.design(alpha, beta, u_p, u_s, v_a, p_hat, q_hat, r_hat)
-                @ np.asarray(self.coefficients[name])).reshape(shape)
-
-    def as_dict(self) -> dict:
-        return {"model": "stability derivatives (Malz et al. 2019 style)",
-                "terms": [f"{i}*{s}" for i, s in self.terms()],
-                "u_p0": self.u_p0, "alpha0": self.alpha0, "v_a0": self.v_a0,
-                "alpha_hold": list(self.alpha_hold), "rate_alpha_hold": list(self.rate_alpha_hold),
-                "u_p_hold": list(self.u_p_hold), "v_a_hold": list(self.v_a_hold),
-                "hinges_wing_alpha_deg": [float(np.rad2deg(h)) for h in self.hinges],
-                "coefficients": {k: np.asarray(v).tolist() for k, v in self.coefficients.items()}}
-
-
-def fit_longitudinal_derivatives(samples, *, u_p0: float, alpha0: float, v_a0: float,
-                                 wing_alpha: Mapping, trim_weight: float = 20.0,
-                                 hinge_sets_deg=((8.0, 14.0), (6.0, 10.0, 14.0, 20.0),
-                                                 (4.0, 8.0, 12.0, 16.0, 20.0),
-                                                 (2.0, 5.0, 8.0, 11.0, 14.0, 18.0, 22.0)),
-                                 cv_folds: int = 5,
-                                 cv_seed: int = 0) -> tuple[LongitudinalDerivatives, dict]:
-    """:class:`LongitudinalDerivatives` by weighted least squares on all rows
-    (the trims weighted ``trim_weight``, as the lateral model). The hinge set
-    (wing alpha [deg]) is the candidate with the lowest cross-validation
-    error, folds by anchor, summed over CX, CZ, Cm relative to their spread."""
-    rows = samples.reset_index(drop=True)
+    Weighted least squares (trims ``trim_weight``, lateral rows with their
+    mirror images). Prediction error: cross-validation over held-out anchors
+    (``cv_folds`` folds by anchor), on all rows and on the held-out trims. The
+    gain of a change is ``1 - mean over the coefficients of the mean of the two
+    error ratios`` (new / current). Forward: the candidate group with the largest
+    gain enters if it gains at least ``min_gain``; after each entry every group
+    that entered earlier leaves if removing it costs less than ``remove_gain``
+    (Klein & Morelli's F-to-enter / F-to-remove, with held-out prediction error in
+    place of the F statistic: the sweep has no measurement noise, its residuals
+    are model-structure error correlated within each anchor). Returns the model
+    fitted on all rows and a report with the selection path."""
+    rows = derivative_model_rows(samples, part, **(rows_kw or {}))
     trim = trim_rows(rows)
+    mirror = part == "lateral"
+    model = DerivativeModel(
+        part=part, terms=[], groups=[], coefficients={}, u_p0=float(u_p0), alpha0=float(alpha0),
+        v_a0=float(v_a0), alpha_hold=(float(rows.alpha.min()), float(rows.alpha.max())),
+        rate_alpha_hold=rate_alpha_range(samples),
+        u_p_hold=(float(rows.u_p.min()), float(rows.u_p.max())),
+        v_a_hold=(float(rows.v_a.min()), float(rows.v_a.max())),
+        wing_offset_u_p=tuple(float(v) for v in wing_alpha["u_p"]),
+        wing_offset=tuple(float(v) for v in wing_alpha["offset"]))
+    state = [rows[k].to_numpy(dtype=float) for k in ("alpha", "beta", "u_p", "u_s", "v_a")]
+    rates = {k: rows[k].to_numpy(dtype=float) for k in ("p_hat", "q_hat", "r_hat")}
+    all_terms = list(MALZ_BASELINE[part]) + [t for terms, _ in CANDIDATE_GROUPS[part].values() for t in terms]
+    cols = model.columns(*state, **rates, terms=all_terms)
+    if mirror:
+        m_state = [state[0], -state[1], state[2], -state[3], state[4]]
+        m_rates = {"p_hat": -rates["p_hat"], "q_hat": rates["q_hat"], "r_hat": -rates["r_hat"]}
+        m_cols = model.columns(*m_state, **m_rates, terms=all_terms)
+    ys = {n: rows[n].to_numpy(dtype=float) for n in model.names}
     w = np.where(trim, trim_weight, 1.0)
-    groups = rows.anchor.to_numpy()
-    folds = ap._fold_indices(len(rows), cv_folds, cv_seed, groups)
-    inputs = {k: rows[k].to_numpy(dtype=float)
-              for k in ("alpha", "beta", "u_p", "u_s", "v_a", "p_hat", "q_hat", "r_hat")}
-    ys = {n: rows[n].to_numpy(dtype=float) for n in LONGITUDINAL}
+    folds = ap._fold_indices(len(rows), cv_folds, cv_seed, rows.anchor.to_numpy())
 
-    def model_with(hinges_deg, coefficients=None):
-        return LongitudinalDerivatives(
-            coefficients=coefficients or {}, u_p0=float(u_p0), alpha0=float(alpha0), v_a0=float(v_a0),
-            alpha_hold=(float(rows.alpha.min()), float(rows.alpha.max())),
-            rate_alpha_hold=rate_alpha_range(rows),
-            u_p_hold=(float(rows.u_p.min()), float(rows.u_p.max())),
-            v_a_hold=(float(rows.v_a.min()), float(rows.v_a.max())),
-            wing_offset_u_p=tuple(float(v) for v in wing_alpha["u_p"]),
-            wing_offset=tuple(float(v) for v in wing_alpha["offset"]),
-            hinges=tuple(float(np.deg2rad(h)) for h in hinges_deg))
+    def stack(terms, idx):
+        X = np.stack([cols[t][idx] for t in terms], axis=1)
+        if not mirror:
+            return X, None
+        return X, np.stack([m_cols[t][idx] for t in terms], axis=1)
 
-    scan = {}
-    key = lambda hs: ",".join(f"{h:g}" for h in hs)
-    for h_deg in hinge_sets_deg:
-        X = model_with(h_deg).design(**inputs)
-        score, per = 0.0, {}
-        for n in LONGITUDINAL:
-            errs = []
+    def solve(terms, idx, y):
+        X, Xm = stack(terms, idx)
+        if Xm is None:
+            return ap._solve_weighted(X, y[idx], w[idx])
+        return ap._solve_weighted(np.vstack([X, Xm]), np.concatenate([y[idx], -y[idx]]),
+                                  np.concatenate([w[idx], w[idx]]))
+
+    def cv(terms):
+        out = {}
+        for n, y in ys.items():
+            e_all, e_trim = [], []
             for test in folds:
                 train = np.setdiff1d(np.arange(len(rows)), test)
-                c = ap._solve_weighted(X[train], ys[n][train], w[train])
-                errs.append(np.sqrt(np.mean((ys[n][test] - X[test] @ c) ** 2)))
-            per[n] = float(np.mean(errs))
-            score += per[n] / float(np.std(ys[n]))
-        scan[key(h_deg)] = {"score": score, **per}
-    best = min(hinge_sets_deg, key=lambda h: scan[key(h)]["score"])
-    model = model_with(best)
-    X = model.design(**inputs)
+                c = solve(terms, train, y)
+                X, _ = stack(terms, test)
+                res = y[test] - X @ c
+                e_all.append(res**2)
+                e_trim.append(res[trim[test]] ** 2)
+            # errors below 1e-9 of the coefficient's spread are round-off: floored,
+            # so that ratios of round-off never read as a gain
+            floor = 1e-9 * (float(np.std(y)) + 1e-300)
+            out[n] = (max(float(np.sqrt(np.mean(np.concatenate(e_all)))), floor),
+                      max(float(np.sqrt(np.mean(np.concatenate(e_trim)))), floor) if trim.any()
+                      else float("nan"))
+        return out
+
+    def gain(new, cur):
+        ratios = [0.5 * (new[n][0] / cur[n][0] + (new[n][1] / cur[n][1] if trim.any() else new[n][0] / cur[n][0]))
+                  for n in new]
+        return 1.0 - float(np.mean(ratios))
+
+    groups = CANDIDATE_GROUPS[part]
+    entered: list[str] = []
+    terms_of = lambda gs: list(MALZ_BASELINE[part]) + [t for g in gs for t in groups[g][0]]
+    current = cv(terms_of(entered))
+    path = [{"step": 0, "action": "baseline (Malz et al. 2019)", "cv": current,
+             "n_coefficients": len(terms_of(entered))}]
+    removed_last = None
+    for step in range(1, max_steps + 1):
+        trials = {g: cv(terms_of(entered + [g])) for g in groups if g not in entered and g != removed_last}
+        if not trials:
+            break
+        gains = {g: gain(r, current) for g, r in trials.items()}
+        best = max(gains, key=gains.get)
+        if gains[best] < min_gain:
+            path.append({"step": step, "action": "stop", "candidates": gains})
+            break
+        entered.append(best)
+        current = trials[best]
+        path.append({"step": step, "action": "add", "group": best, "effect": groups[best][1],
+                     "gain": gains[best], "cv": current, "candidates": gains,
+                     "n_coefficients": len(terms_of(entered))})
+        if verbose:
+            print(f"  {part}: + {best} ({100 * gains[best]:.1f} %)", flush=True)
+        removed_last = None
+        for g in list(entered[:-1]):
+            without = cv(terms_of([e for e in entered if e != g]))
+            cost = -gain(without, current)
+            if cost < remove_gain:
+                entered.remove(g)
+                current = without
+                removed_last = g
+                path.append({"step": step, "action": "remove", "group": g, "cost": cost, "cv": current,
+                             "n_coefficients": len(terms_of(entered))})
+                if verbose:
+                    print(f"  {part}: - {g} (costs {100 * cost:.1f} %)", flush=True)
+    model.groups = list(entered)
+    model.terms = terms_of(entered)
+    everything = np.arange(len(rows))
     report = {"rows": int(len(rows)), "trim_rows": int(trim.sum()), "trim_weight": trim_weight,
-              "hinge_scan": scan, "hinges_deg": [float(h) for h in best]}
-    for n in LONGITUDINAL:
-        model.coefficients[n] = ap._solve_weighted(X, ys[n], w)
-        res = ys[n] - X @ model.coefficients[n]
-        report[n] = {"rmse": float(np.sqrt(np.mean(res**2))), "y_std": float(np.std(ys[n])),
-                     "cv_rmse": scan[key(best)][n],
-                     "rmse_trims": float(np.sqrt(np.mean(res[trim]**2))) if trim.any() else None,
+              "min_gain": min_gain, "remove_gain": remove_gain, "cv_folds": cv_folds,
+              "groups_entered": list(entered),
+              "effects": {g: groups[g][1] for g in entered}, "path": path}
+    for n, y in ys.items():
+        model.coefficients[n] = solve(model.terms, everything, y)
+        X, _ = stack(model.terms, everything)
+        res = y - X @ model.coefficients[n]
+        report[n] = {"rmse": float(np.sqrt(np.mean(res**2))), "y_std": float(np.std(y)),
+                     "cv_rmse": current[n][0], "cv_rmse_trims": current[n][1],
+                     "rmse_trims": float(np.sqrt(np.mean(res[trim] ** 2))) if trim.any() else None,
                      "bias_trims": float(np.mean(res[trim])) if trim.any() else None}
     return model, report
 
 
-def longitudinal_derivative_tables(model: LongitudinalDerivatives, axes: Mapping,
-                                   support: InputSupport | None = None) -> tuple[dict, dict]:
-    """``(static, rates)``: CX, CZ, Cm of ``model`` on the ``STATIC_AXES``
-    grid (u_s and v_a held to the anchors' support, as the polynomial tables)
-    and their p / q / r derivatives on the ``RATE_AXES`` grid."""
+def derivative_tables(model: DerivativeModel, axes: Mapping,
+                      support: InputSupport | None = None) -> tuple[dict, dict]:
+    """``(static, rates)`` of ``model``'s coefficients: on the ``STATIC_AXES``
+    grid (u_s and v_a held to the anchors' support) and their p / q / r
+    derivatives on the ``RATE_AXES`` grid."""
     g = np.meshgrid(*(np.asarray(axes[k], dtype=float) for k in STATIC_AXES), indexing="ij")
     G = dict(zip(STATIC_AXES, g))
     u_s, v_a = (support.clamp(G["u_p"], G["u_s"], G["v_a"]) if support is not None
                 else (G["u_s"], G["v_a"]))
-    static = {n: model.predict(n, G["alpha"], G["beta"], G["u_p"], u_s, v_a) for n in LONGITUDINAL}
+    static = {n: model.predict(n, G["alpha"], G["beta"], G["u_p"], u_s, v_a) for n in model.names}
     gr = np.meshgrid(*(np.asarray(axes[k], dtype=float) for k in RATE_AXES), indexing="ij")
     R = dict(zip(RATE_AXES, gr))
     u_s, v_a = (support.clamp(R["u_p"], R["u_s"], R["v_a"]) if support is not None
                 else (R["u_s"], R["v_a"]))
     rates = {}
-    for n in LONGITUDINAL:
+    for n in model.names:
         zero = model.predict(n, R["alpha"], 0.0, R["u_p"], u_s, v_a)
         for r in RATE_NAMES:
-            unit = {f"{r}_hat": 1.0}
-            rates[f"{n}_{r}"] = model.predict(n, R["alpha"], 0.0, R["u_p"], u_s, v_a, **unit) - zero
+            rates[f"{n}_{r}"] = model.predict(n, R["alpha"], 0.0, R["u_p"], u_s, v_a, **{f"{r}_hat": 1.0}) - zero
     return static, rates
 
 

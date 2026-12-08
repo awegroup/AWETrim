@@ -31,35 +31,27 @@
   not. `0` selects on all anchors. Recorded as `provenance.term_selection`.
 - Runs on a perturbation stage still in progress (read only; `provenance.partial_sweep`,
   `anchors_included`); such a file is for trials only. Built from simulations only.
-- Lateral coefficients as stability derivatives (`--lateral-model derivatives`, the
-  default; `fit_lateral_derivatives`, `LateralDerivatives`, `lateral_derivative_tables`).
-  CY, Cl and Cn are linear in beta, p_hat, r_hat and u_s, plus beta^3 and u_s^3. Each
-  derivative is scheduled linearly on u_p and alpha (Malz et al. 2019 style), and alpha
-  and u_p are held at the fitted rows' range. The fit uses least squares on the
-  near-trim rows with their mirror images, and the trims are weighted 20x. The
-  polynomial lateral fit had the lower row error (Cn 0.003 vs 0.005), but between the
-  anchors it got wrong the derivative ratios that set the steady turn (Cn_us / Cn_r)
-  and the lateral modes. Its alpha x rate terms, fitted where the rate rows exist
-  (trim alpha only), drove a 6-DOF spin at low alpha. With the derivatives, the 6-DOF
-  steady-turn gain matches the ROM's (0.29-0.31 vs 0.28-0.33) and the kite settles after
-  hard steering. `provenance.lateral_model` holds the model and its fit.
-- Longitudinal coefficients as stability derivatives too (`--longitudinal-model
-  derivatives`, the default; `fit_longitudinal_derivatives`, `LongitudinalDerivatives`,
-  `longitudinal_derivative_tables`). CX, CZ and Cm get a trim value and an alpha slope
-  (cubic in u_p, linear in v_a), alpha^2, hinges in the wing's angle of attack (the
-  stall stays at a wing angle while depower rotates the wing in the body; the hinge
-  set is chosen by cross-validation, folds by anchor), q_hat, beta^2, u_s^2 and u_s^4
-  (scheduled on u_p and alpha), beta u_s, r_hat u_s and p_hat u_s: all even under the
-  mirror, rates linear. Weighted least squares on all rows, trims 20x, as the lateral
-  model. Against the selected polynomial (`--longitudinal-model polynomial`): CV RMSE
-  CX / CZ / Cm 0.0162 / 0.0513 / 0.0702 vs 0.0170 / 0.0496 / 0.0736; the alpha slopes at
-  the trims about twice as close to the sweep's; the drag at the depowered trims
-  (u_p 2.2-2.6, the reel-in) about -8 % instead of -11 to -19 %. The polynomial, selected
-  over every row (the alpha sweep to +25 deg is half of them), missed those trims. Not
-  solved: the powered hard-steered trims (u_p 1.4-2.1, u_s >= 0.2), drag +18 to +28 %;
-  the sweep's loads there curve in r_hat (stalling sections in the turn), which the
-  file's linear rate tables cannot hold. `provenance.longitudinal_model` holds the
-  model, its fit and the hinge scan.
+- The coefficients as stability derivatives, built up from Malz et al.'s (2019)
+  AP2 structure (`--lateral-model stepwise`, `--longitudinal-model stepwise`, the
+  defaults; `MALZ_BASELINE`, `CANDIDATE_GROUPS`, `DerivativeModel`,
+  `fit_derivative_model`, `derivative_tables`;
+  `docs/identification/kite_6dof_model_structure.md`). The baseline: Malz's terms
+  with steering for the aileron and rudder and depower for the elevator, every
+  derivative quadratic in alpha. Term groups, each one physical effect (depower
+  schedules, alpha splines in the wing's angle of attack for the stall, side-slip
+  saturation, steering combined with side slip and the rates, ...), enter by
+  stepwise regression (Klein & Morelli): the group with the largest gain in
+  held-out-anchor prediction error enters if it gains at least 3 %, and earlier
+  groups leave if they cost less than 1.5 %. Weighted least squares, trims 20x,
+  lateral rows with their mirror images, rates within 0.1 of the trim (past that
+  the loads curve in the rates, which the linear rate tables cannot hold). On the
+  LEI-V3's base stage the lateral side takes 5 groups (29 terms) and the
+  longitudinal side 6 (33 terms); the path is stored in
+  `provenance.<side>_model.fit.path`. Against the selected polynomials it replaces:
+  the polynomial lateral fit got the derivative ratios that set the steady turn
+  wrong (turns 16-38 % fast, a spin at low alpha), and the polynomial longitudinal
+  fit, selected over every row, missed the depowered trims by 11-19 % in drag. The
+  polynomials stay selectable (`polynomial`).
 - `--trim-share` (`fit_all(trim_share=...)`, `refit_terms`, `trim_weights`): with a
   polynomial model, the final least-squares fit weights each anchor's trim row to that
   share of the anchor's weight (default 0.2, ~19x with 78 rows; a share, so it holds as
