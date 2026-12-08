@@ -171,7 +171,23 @@ at the CoM as in Malz. Moments are therefore taken about the bridle point. The
 angles, airspeed and rates are those of the CoM: the sweep applies rates about the
 KCU at a fixed KCU velocity, which for a wing 5-6 m away is mostly a change of
 airspeed; re-expressing each sample at the CoM is exact for a rigid body and leaves
-the rotary damping in the rate terms. All anchors share one fixed body frame, so
+the rotary damping in the rate terms.
+
+The moment reference point does not change the physics: a consumer transfers the
+moments exactly, $\mathbf M_{cg} = \mathbf M_{b} + (\mathbf r_b - \mathbf r_{cg})
+\times \mathbf F$. It decides where the fit's errors land. About the bridle point
+the tether force has no moment, so the tethered kite's pitch balance is the fitted
+$C_m$ plus the weight and inertia moments, with the tension out of it: the fit
+error is an error in the quantity that sets the attitude. About the CoM, the same
+balance would be the difference of two large terms (with 8 kN of tension 5 m from
+the CoM, each about 40 kN m), and a small error in the fitted moment, or in the
+fitted force through $\mathbf r \times \mathbf F$, would become a large attitude
+error: a $C_Z$ error of 0.05 moved over the arm (about 2.2 chords) alone is a $C_m$
+error of about 0.1. The sweep's data is also native to the bridle point (its trims
+balance the bridle resultant through the KCU, its rates turn about the KCU), so no
+transfer error enters the fit either.
+
+All anchors share one fixed body frame, so
 depower and steering appear as coefficient changes, not as a rotating frame.
 
 ### 3.8 The fit: weighted least squares, trims weighted
