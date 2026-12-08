@@ -69,6 +69,50 @@ sweep:
   # Every state is moved to that branch before its polar (the default; a chain
   # alone stays attached past the realistic stall). False only to compare.
   settle_on_down_branch: true
+  # Frozen-geometry perturbations of every saved anchor, for the 6-DOF force
+  # and moment tables (run_identification_sweep.py --perturbations; wireframe,
+  # never part of a full run). The shape and attitude of the anchor are kept
+  # (frozen by design: no perturbation re-solves the structure), the node
+  # masses saved with it are those of the fidelity's system_file (the mass
+  # set its shape was solved with, used as is), the inflow is turned in its
+  # centre-panel FRD axes at fixed |v_a|, and the rates are added to the trim's own; each line of fixed side slip and rates
+  # is marched in angle of attack up past the stall and back down, as the polar.
+  perturbation:
+    # Rates are normalised with b and c = S / b of this file (geometric).
+    reference_system_file: system.yaml
+    # VSM circulation loop of these solves (absent: as_config's anderson).
+    # Newton on the circulations (exact Jacobian, AV included, base-loop
+    # fallback) converges where anderson limit-cycles near the stall: on the
+    # 6 m/s powered anchor 3 of 78 points failed vs 18, the same loads to
+    # 1e-7 where the flow is attached, mirror-symmetric in side slip, at
+    # about the same march time. anderson stays selectable.
+    gamma_loop_type: casadi_newton
+    d_alpha_deg: [-10.0, 25.0, 1.0]      # [min, max, step], zero side slip and rates
+    d_beta_deg: [-25.0, -15.0, -8.0, -4.0, 4.0, 8.0, 15.0, 25.0]
+    rates_hat: [-0.1, -0.05, -0.02, 0.02, 0.05, 0.1]  # on p_hat, q_hat, r_hat, one at a time
+    alpha_beta:                          # cross grid
+      d_alpha_deg: [-6.0, 0.0, 6.0, 12.0]
+      d_beta_deg: [-15.0, -8.0, 8.0, 15.0]
+    beta_rate:                           # cross grid
+      d_beta_deg: [-8.0, 8.0]
+      d_r_hat: [-0.05, 0.05]
+    # A second stage (--perturbation-extension, perturbations_extension.csv)
+    # reaching where a hard turn takes the 6-DOF kite and the set above does
+    # not: the rates only at the trim's own alpha, to |0.1|, without side slip
+    # and one at a time. Each grid is the full cross product of the axes it
+    # names (the others 0); points the set above holds are left out.
+    extension:
+      grids:
+        - {d_alpha_deg: [-8.0, -4.0, 0.0, 4.0, 8.0, 12.0], d_p_hat: [-0.2, -0.1, 0.1, 0.2]}
+        - {d_alpha_deg: [-8.0, -4.0, 0.0, 4.0, 8.0, 12.0], d_q_hat: [-0.2, -0.1, 0.1, 0.2]}
+        - {d_alpha_deg: [-8.0, -4.0, 0.0, 4.0, 8.0, 12.0], d_r_hat: [-0.2, -0.1, 0.1, 0.2]}
+        - {d_p_hat: [-0.3, 0.3]}
+        - {d_q_hat: [-0.3, 0.3]}
+        - {d_r_hat: [-0.3, 0.3]}
+        - {d_beta_deg: [-25.0, -15.0, -8.0, 8.0, 15.0, 25.0], d_p_hat: [-0.2, -0.1, 0.1, 0.2]}
+        - {d_beta_deg: [-25.0, -15.0, -8.0, 8.0, 15.0, 25.0], d_r_hat: [-0.2, -0.1, 0.1, 0.2]}
+        - {d_alpha_deg: [-8.0, -4.0, 4.0, 8.0, 12.0, 16.0], d_beta_deg: [-25.0, -15.0, -8.0, 8.0, 15.0, 25.0]}
+        - {d_p_hat: [-0.2, -0.1, 0.1, 0.2], d_r_hat: [-0.2, -0.1, 0.1, 0.2]}
 
   fidelities:
     billow:

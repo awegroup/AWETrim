@@ -58,6 +58,15 @@ other elevations and courses. Written to sweep/turn_law/trims.csv;
 solved after the chains by a full run (no --chains), or alone with
 --turn-law [ANCHOR ...]. Resumable.
 
+Frozen-geometry perturbations (wireframe, `perturbation:` in the sweep
+block, --perturbations [ANCHOR ...], never part of a full run): every saved
+anchor is restored and re-solved where it stands, and its trimmed body solved
+on its frozen shape at perturbed angle of attack, side slip and body rates
+(aerodynamic_vsm.frozen_perturbation_march), for the 6-DOF force and moment
+tables. Written to sweep/perturbations.csv, each anchor's node cloud to
+sweep/perturbation/<chain>/step_<n>/nodes.npz. Resumable per anchor; with
+--chains, those chains' anchors only.
+
 --repolar (wireframe) solves the polars of the saved anchors again over the
 current polar_d_alpha_deg, e.g. after widening it to reach the stall, and those that
 fail the polar check: each
@@ -74,6 +83,8 @@ Usage (project root):
     python examples/3_rom_identification/run_identification_sweep.py --repolar
     python examples/3_rom_identification/run_identification_sweep.py --turn-law
     python examples/3_rom_identification/run_identification_sweep.py --turn-law w5.0_steering_1.95/07
+    python examples/3_rom_identification/run_identification_sweep.py --perturbations
+    python examples/3_rom_identification/run_identification_sweep.py --perturbations w6.0_depower_1.10/08
 """
 
 from __future__ import annotations
@@ -632,6 +643,197 @@ def solve_turn_law_states(spec: dict, kite: str, out: Path, bases: list[str] | N
                     ds.append_rows(path, [row])
 
 
+# ───────────────────────────────────────────── frozen-geometry perturbations
+def perturbation_jobs(spec: dict) -> list[tuple[float, float, tuple[float, float, float]]]:
+    """The perturbation points of ``sweep.perturbation``, as
+    ``(d_alpha_deg, d_beta_deg, (dp_hat, dq_hat, dr_hat))``, without repeats:
+
+    * ``d_alpha_deg: [min, max, step]`` at zero side slip and rates;
+    * ``d_beta_deg`` (zero added) at zero angle-of-attack increment;
+    * ``rates_hat``: each value on p_hat, q_hat and r_hat, one at a time;
+    * ``alpha_beta: {d_alpha_deg, d_beta_deg}`` and ``beta_rate: {d_beta_deg,
+      d_r_hat}``: the full cross grids.
+    """
+    settings = spec.get("perturbation") or {}
+    zero = (0.0, 0.0, 0.0)
+    jobs = []
+    lo, hi, inc = (float(v) for v in settings.get("d_alpha_deg", [0.0, 0.0, 1.0]))
+    jobs += [(float(a), 0.0, zero) for a in np.round(np.arange(lo, hi + 0.5 * inc, inc), 9)]
+    jobs += [(0.0, float(b), zero) for b in [0.0, *settings.get("d_beta_deg", [])]]
+    for value in settings.get("rates_hat", []):
+        for axis in range(3):
+            rates = [0.0, 0.0, 0.0]
+            rates[axis] = float(value)
+            jobs.append((0.0, 0.0, tuple(rates)))
+    cross = settings.get("alpha_beta") or {}
+    jobs += [(float(a), float(b), zero) for a in cross.get("d_alpha_deg", [])
+             for b in cross.get("d_beta_deg", [])]
+    cross = settings.get("beta_rate") or {}
+    jobs += [(0.0, float(b), (0.0, 0.0, float(r))) for b in cross.get("d_beta_deg", [])
+             for r in cross.get("d_r_hat", [])]
+    return list(dict.fromkeys((a + 0.0, b + 0.0, tuple(r + 0.0 for r in rates))
+                              for a, b, rates in jobs))
+
+
+EXTENSION_AXES = ("d_alpha_deg", "d_beta_deg", "d_p_hat", "d_q_hat", "d_r_hat")
+
+
+def perturbation_extension_jobs(spec: dict) -> list[tuple[float, float, tuple[float, float, float]]]:
+    """The points of ``sweep.perturbation.extension.grids``, in the format of
+    :func:`perturbation_jobs`, without repeats and without the points the
+    base stage already solves: every grid is the full cross product of the
+    axes it names (``d_alpha_deg``, ``d_beta_deg``, ``d_p_hat``, ``d_q_hat``,
+    ``d_r_hat``; an axis it leaves out stays 0). The extension reaches where
+    the base set does not: rates at other angles of attack, larger rates,
+    rates with side slip, rates together, a wider alpha-beta cross grid."""
+    import itertools
+
+    grids = ((spec.get("perturbation") or {}).get("extension") or {}).get("grids") or []
+    base = set(perturbation_jobs(spec))
+    jobs = []
+    for grid in grids:
+        unknown = set(grid) - set(EXTENSION_AXES)
+        if unknown:
+            raise SystemExit(f"sweep.perturbation.extension: unknown axes {sorted(unknown)}")
+        values = [[float(v) for v in grid.get(axis, [0.0])] for axis in EXTENSION_AXES]
+        for a, b, p, q, r in itertools.product(*values):
+            job = (a + 0.0, b + 0.0, (p + 0.0, q + 0.0, r + 0.0))
+            if job not in base:
+                jobs.append(job)
+    return list(dict.fromkeys(jobs))
+
+
+def perturbation_reference_lengths(case, spec: dict) -> tuple[float, float]:
+    """``(b, c)`` the rates are normalised with: the geometric span and
+    area / span of ``sweep.perturbation.reference_system_file`` (default the
+    kite's system.yaml), not of the sweep's ``system_file``."""
+    import yaml
+
+    name = (spec.get("perturbation") or {}).get("reference_system_file", "system.yaml")
+    path = Path(case.system_config_path).parent / name
+    reference = ds.geometric_reference(yaml.safe_load(path.read_text(encoding="utf-8")))
+    return reference["span"], reference["chord"]
+
+
+def restore_anchor(driver, case, spec: dict, out: Path, anchor: str, wind_speed: float):
+    """``(prepared, meta, final_state)`` of a saved anchor re-solved where it
+    stands (restored from its sim_output.h5; a few iterations from the
+    converged shape, no actuation), as --repolar does: its trimmed aero body
+    is in ``final_state``. None when the re-solve fails."""
+    chain, step = anchor.rsplit("/", 1)
+    config = _at(copy.deepcopy(case.config), wind_speed=wind_speed, power_tape=0.0, steering=0.0)
+    config["power_tape_extension_step"] = float(spec["depower"]["step"])
+    config["steering_tape_extension_step"] = float(spec["steering"]["step"])
+    prepared = prepare(driver, case, spec, config)
+    prepared.restore(out / chain / f"step_{int(step):02d}" / "sim_output.h5")
+    final_state: dict = {}
+    try:
+        _, meta = driver.solve_step(case, prepared, config, final_state=final_state)
+    except aerodynamic_vsm.CasadiTrimFailed as failure:
+        print(f"  {anchor}: TRIM FAILED on the re-solve: {str(failure)[:200]}", flush=True)
+        return None
+    if not meta["converged"]:
+        print(f"  {anchor}: re-solve NOT CONVERGED", flush=True)
+        return None
+    return prepared, meta, final_state
+
+
+def save_nodes_of(path: Path, case, spec: dict, prepared, final_state: dict) -> Path:
+    """The anchor's node cloud for the equivalent-rotation fit
+    (``aerostructural_dataset.save_anchor_nodes``)."""
+    from awetrim.utils.system_config import get_kcu_mass
+
+    body = final_state["body_aero"]
+    return ds.save_anchor_nodes(
+        path,
+        positions=np.asarray(prepared.psystem.positions, dtype=float),
+        masses=np.asarray(prepared.m_arr, dtype=float),
+        attitude_rotation=np.asarray(body.geometry_rotation, dtype=float),
+        reference_point=np.asarray(case.config["aerodynamic"]["reference_point"], dtype=float),
+        body_axes=aerodynamic_vsm.body_centre_panel_axes(body),
+        kcu_index=0,
+        kcu_mass=float(get_kcu_mass(case.system_config)),
+        system_file=str(spec.get("system_file", "system.yaml")),
+    )
+
+
+def solve_perturbations(driver, case, anchors, spec: dict, out: Path, *,
+                        extension: bool = False) -> int:
+    """The frozen-geometry perturbations of ``anchors`` (``"<chain>/<n>"``,
+    rows of trims.csv) into ``out/perturbations.csv``, and each anchor's node
+    cloud into ``out/perturbation/<chain>/step_<n>/nodes.npz``.
+
+    Each anchor is restored and re-solved where it stands (:func:`restore_anchor`)
+    for its trimmed body, then marched over :func:`perturbation_jobs`
+    (``aerodynamic_vsm.frozen_perturbation_march``) with VSM's circulation
+    loop ``sweep.perturbation.gamma_loop_type`` (absent: the case's own). Resumable: an anchor
+    already in perturbations.csv is skipped; its rows are written at once,
+    after its nodes, so a killed run leaves no partial anchor. Runs on
+    disjoint anchors may share ``out``. Returns the anchors solved.
+
+    ``extension``: the points of :func:`perturbation_extension_jobs` into
+    ``out/perturbations_extension.csv`` instead (resumable the same way; the
+    anchor's nodes.npz is kept when the base stage wrote it already).
+    """
+    trims = _read_rows(out / ds.TRIMS_FILE)
+    if trims is None:
+        raise SystemExit(f"no {out / ds.TRIMS_FILE}: solve the chains first")
+    by_anchor = trims.set_index("anchor", drop=False)
+    path = out / (ds.PERTURBATIONS_EXTENSION_FILE if extension else ds.PERTURBATIONS_FILE)
+    jobs = perturbation_extension_jobs(spec) if extension else perturbation_jobs(spec)
+    ref_lengths = perturbation_reference_lengths(case, spec)
+    gamma_loop_type = (spec.get("perturbation") or {}).get("gamma_loop_type")
+    n_done = 0
+    for anchor in anchors:
+        with sweep_files_lock(out):
+            done = _read_rows(path)
+        if done is not None and anchor in set(done.anchor):
+            print(f"  {anchor}: perturbations done, skipped", flush=True)
+            continue
+        if anchor not in by_anchor.index:
+            raise SystemExit(f"anchor {anchor} is not in {out / ds.TRIMS_FILE}")
+        row = by_anchor.loc[anchor]
+        started = time.perf_counter()
+        restored = restore_anchor(driver, case, spec, out, anchor, float(row.wind_speed))
+        if restored is None:
+            continue
+        prepared, _meta, final_state = restored
+        resolved_s = time.perf_counter() - started
+        trim, body = final_state["results_aero"], final_state["body_aero"]
+        nodes_path = ds.anchor_nodes_path(out, anchor)
+        if not (extension and nodes_path.exists()):
+            save_nodes_of(nodes_path, case, spec, prepared, final_state)
+        axes = aerodynamic_vsm.body_centre_panel_axes(body)
+        samples = aerodynamic_vsm.frozen_perturbation_march(
+            body, prepared.vsm_solver, jobs, ref_lengths=ref_lengths, body_axes=axes,
+            gamma_trim=trim.get("gamma_distribution"), gamma_loop_type=gamma_loop_type,
+        )
+        rows = ds.perturbation_rows(row, samples, body_axes=axes, ref_lengths=ref_lengths)
+        with sweep_files_lock(out):
+            ds.append_rows(path, rows)
+        n_done += 1
+        failed = sum(not s["gamma_converged"] for s in samples)
+        total_s = time.perf_counter() - started
+        print(f"  {anchor}: {len(samples)} perturbations ({failed} not converged), alpha "
+              f"{trim['aoa_deg']:.2f} deg (trims.csv {float(row.aoa_deg):.2f}) | re-solve "
+              f"{resolved_s:.0f} s, march {total_s - resolved_s:.0f} s", flush=True)
+    return n_done
+
+
+def perturbation_anchors(out: Path, only: list[str] | None = None) -> list[str]:
+    """The converged anchors of trims.csv (``only`` those, when given)."""
+    trims = _read_rows(out / ds.TRIMS_FILE)
+    if trims is None:
+        return []
+    anchors = trims.anchor[trims.converged.astype(str).str.lower() == "true"].tolist()
+    if only:
+        unknown = set(only) - set(anchors)
+        if unknown:
+            raise SystemExit(f"not converged anchors of {out / ds.TRIMS_FILE}: {sorted(unknown)}")
+        anchors = [a for a in anchors if a in only]
+    return anchors
+
+
 def _read_rows(path: Path) -> pd.DataFrame | None:
     if not path.exists():
         return None
@@ -690,6 +892,13 @@ def main() -> None:
                         help="solve only the turn-law states of sweep.turn_law (wireframe; "
                         "with anchors, those anchors' only, so runs can go in parallel). "
                         "A full run (no --chains) solves them after the chains")
+    parser.add_argument("--perturbations", nargs="*", default=None, metavar="ANCHOR",
+                        help="solve only the frozen-geometry perturbations of sweep.perturbation "
+                        "on the saved anchors (wireframe; with anchors, those only, so runs can "
+                        "go in parallel). Never part of a full run")
+    parser.add_argument("--perturbation-extension", nargs="*", default=None, metavar="ANCHOR",
+                        help="as --perturbations, for the points of sweep.perturbation.extension "
+                        "into perturbations_extension.csv")
     args = parser.parse_args()
 
     fidelity, spec = ds.identification_settings(
@@ -718,6 +927,31 @@ def main() -> None:
             raise SystemExit("the turn-law states need the wireframe (Billow cannot restore a state)")
     if args.turn_law is not None:
         solve_turn_law_states(spec, args.kite, out, args.turn_law or None)
+        return
+    if args.perturbations is not None:
+        if fidelity != "wireframe":
+            raise SystemExit("--perturbations needs the wireframe (Billow cannot restore a state)")
+        if not spec.get("perturbation"):
+            raise SystemExit("--perturbations: identification.yaml sets no sweep.perturbation")
+        anchors = perturbation_anchors(out, args.perturbations or None)
+        if args.chains:
+            anchors = [a for a in anchors if a.rsplit("/", 1)[0] in args.chains]
+        print(f"perturbations: {len(anchors)} anchors x {len(perturbation_jobs(spec))} points",
+              flush=True)
+        solve_perturbations(driver, case, anchors, spec, out)
+        return
+    if args.perturbation_extension is not None:
+        if fidelity != "wireframe":
+            raise SystemExit("--perturbation-extension needs the wireframe (Billow cannot restore a state)")
+        jobs = perturbation_extension_jobs(spec)
+        if not jobs:
+            raise SystemExit("--perturbation-extension: identification.yaml sets no "
+                             "sweep.perturbation.extension.grids")
+        anchors = perturbation_anchors(out, args.perturbation_extension or None)
+        if args.chains:
+            anchors = [a for a in anchors if a.rsplit("/", 1)[0] in args.chains]
+        print(f"perturbation extension: {len(anchors)} anchors x {len(jobs)} points", flush=True)
+        solve_perturbations(driver, case, anchors, spec, out, extension=True)
         return
     if args.repolar:
         if fidelity != "wireframe":

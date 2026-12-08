@@ -27,7 +27,11 @@ the reference area and the control scaling are choices of the fit
 
 Every vector is stored as three columns ``<name>_x/_y/_z`` in the trim (VSM)
 frame: x chordwise toward the trailing edge, y to starboard, z up (along the
-tether at the window centre).
+tether at the window centre). Moments are taken about the trim's reference
+point r0, the KCU / bridle point (``aerodynamic.reference_point``, the
+structure's KCU node, the origin of the geometry), and resolved in the same
+trim frame as the forces. Files written before the moment columns existed
+read with NaN moments (:func:`load_sweep`).
 
 ``trims.csv``, one row per anchor:
 
@@ -35,12 +39,15 @@ tether at the window centre).
     wind_speed               wind at the reference height [m/s]
     power_tape_length        depower-tape rest length l_dp [m]
     steering_half_difference steering-tape half-difference [m] (+ shortens
-                             the first steering tape, lengthens the second)
+                             the first steering tape, the starboard one, and
+                             lengthens the second: + turns the kite right)
     rho                      air density [kg m-3]
     mass_kcu, mass_total     KCU and whole-kite mass of the trim [kg]
     va_*                     freestream apparent wind [m/s]
     omega_*                  rotational inflow rate of the trim [rad/s]
     force_aero_*             wing force, bridle-line drag included [N]
+    moment_aero_*            moment of force_aero_* about r0 [N m] (the
+                             trim's aero_moment_vec)
     force_kcu_*              KCU drag [N]
     force_inertial_*         d'Alembert force of the whole kite [N]
     body_z_*                 FRD body down axis (centre panel)
@@ -63,8 +70,53 @@ tether at the window centre).
     alpha_body_deg           FRD angle of attack of the freestream [deg]
     va_*                     freestream apparent wind [m/s]
     force_aero_*             wing force, bridle-line drag included [N]
+    moment_aero_*            moment of force_aero_* about r0 [N m]
     gamma_converged          circulation solve converged
     av_stage                 attached / stalled / latched / empty
+
+``perturbations.csv`` (``--perturbations``), one row per frozen-geometry
+perturbation of an anchor (``aerodynamic_vsm.frozen_perturbation_march``):
+the anchor's shape and attitude frozen, the inflow turned in its centre-panel
+FRD axes at fixed ``|v_a|`` and the rates added to the trim's own:
+
+    anchor, chain            the anchor ("<chain>/<step>")
+    wind_speed, power_tape_length, steering_half_difference, rho
+                             the anchor's (as trims.csv; u_s is the fit's
+                             half-difference / steering_tape_per_unit_us)
+    v_a                      apparent wind speed [m/s], the anchor's
+    d_alpha_deg, d_beta_deg  increments of the FRD angle of attack and side
+                             slip [deg]
+    d_p_hat, d_q_hat, d_r_hat
+                             increments of the normalised rates
+    alpha_deg, beta_deg      absolute FRD angles of the air-relative kite
+                             velocity at the KCU [deg]: alpha = atan2(w, u),
+                             beta = asin(v / v_a), beta > 0 = relative wind
+                             from the right
+    p_hat, q_hat, r_hat      absolute normalised body rates (the trim's own
+                             plus the increment): b p / 2 v_a, c q / 2 v_a,
+                             b r / 2 v_a
+    ref_span, ref_chord      b and c of that normalisation [m] (geometric:
+                             system.yaml span and projected area / span)
+    va_*, omega_*            imposed freestream [m/s] and angular velocity
+                             [rad/s], trim frame
+    force_aero_*, moment_aero_*
+                             VSM total force (bridle-line drag included) and
+                             its moment about the KCU [N, N m], trim frame
+    force_body_*, moment_body_*
+                             the same in the anchor's FRD axes
+    body_x_*, body_y_*, body_z_*
+                             the anchor's centre-panel FRD axes in the trim
+                             frame (rows of the trim -> FRD rotation)
+    gamma_converged          circulation solve converged (and loads finite)
+    av_stage                 attached / stalled / latched / empty
+
+Every anchor also gets ``perturbation/<chain>/step_<n>/nodes.npz``
+(:func:`save_anchor_nodes`): its solved node cloud and masses, what the
+equivalent rotation onto a fixed body frame is fitted on. The masses are the
+sweep's ``system_file``'s, the same mass set its shapes were solved with, and
+are used as they are (no KCU swap); only the rate normalisation (``ref_span``,
+``ref_chord``) is taken from system.yaml's geometry. The shape is frozen per
+perturbation by design: no perturbation re-solves the structure.
 """
 
 from __future__ import annotations
@@ -77,6 +129,11 @@ import numpy as np
 
 TRIMS_FILE = "trims.csv"
 POLARS_FILE = "polars.csv"
+PERTURBATIONS_FILE = "perturbations.csv"
+#: the extension stage's rows (sweep.perturbation.extension), same columns
+PERTURBATIONS_EXTENSION_FILE = "perturbations_extension.csv"
+PERTURBATION_DIR = "perturbation"
+NODES_FILE = "nodes.npz"
 FIDELITIES = ("billow", "wireframe")
 #: A polar is kept only if its 0 step re-solves the coupled trim's force to this
 #: relative accuracy (it re-solves the trim's own body from the trim's circulation).
@@ -87,6 +144,9 @@ STALL_ONSET_DROP = 0.05
 STALL_ONSET_ATTACHED_D_ALPHA_DEG = (-5.0, -1.0)
 
 _AXES = ("x", "y", "z")
+#: Vector columns added after the first sweeps were written; a file without
+#: them reads with NaN there (:func:`load_sweep`).
+MOMENT_COLUMNS = tuple(f"moment_aero_{a}" for a in _AXES)
 
 
 def _merged(base: Mapping, overrides: Mapping) -> dict:
@@ -143,7 +203,13 @@ def trim_row(
     body_z,
     polar_check: float,
 ) -> dict:
-    """One ``trims.csv`` row from a coupled solve's final trim and ``meta``."""
+    """One ``trims.csv`` row from a coupled solve's final trim and ``meta``.
+
+    ``trim`` is the trim result (``CasadiTrim.solve``): its
+    ``total_aero_force_vec`` and ``aero_moment_vec`` (wing plus bridle-line
+    drag, about r0) are both in the trim frame. A trim without
+    ``aero_moment_vec`` (the least-squares trims) gives NaN moments.
+    """
     opt_x = np.asarray(trim["opt_x"], dtype=float).ravel()
     row = {
         "anchor": anchor, "chain": chain, "step": int(step),
@@ -154,6 +220,7 @@ def trim_row(
         **vector_columns("va", trim["va_vel_world"]),
         **vector_columns("omega", trim.get("omega_c_vsm", np.zeros(3))),
         **vector_columns("force_aero", trim["total_aero_force_vec"]),
+        **vector_columns("moment_aero", trim.get("aero_moment_vec", np.full(3, np.nan))),
         **vector_columns("force_kcu", trim.get("kcu_drag_force_vsm", np.zeros(3))),
         **vector_columns("force_inertial", trim.get("inertial_force", np.zeros(3))),
         **vector_columns("body_z", body_z),
@@ -174,7 +241,8 @@ def trim_row(
 
 
 def polar_rows(anchor: str, polar: Iterable[Mapping]) -> list[dict]:
-    """``polars.csv`` rows from ``run_frozen_alpha_polar_about_trim``'s output."""
+    """``polars.csv`` rows from ``run_frozen_alpha_polar_about_trim``'s output
+    (``moment_world``: about the trim's r0, NaN when a sample lacks it)."""
     return [
         {
             "anchor": anchor,
@@ -182,6 +250,7 @@ def polar_rows(anchor: str, polar: Iterable[Mapping]) -> list[dict]:
             "alpha_body_deg": float(sample["alpha_body_deg"]),
             **vector_columns("va", sample["va_world"]),
             **vector_columns("force_aero", sample["force_world"]),
+            **vector_columns("moment_aero", sample.get("moment_world", np.full(3, np.nan))),
             "gamma_converged": bool(sample["gamma_converged"]),
             "av_stage": sample.get("av_stage") or "",
         }
@@ -189,28 +258,167 @@ def polar_rows(anchor: str, polar: Iterable[Mapping]) -> list[dict]:
     ]
 
 
+def perturbation_rows(anchor: Mapping, perturbations: Iterable[Mapping], *,
+                      body_axes, ref_lengths) -> list[dict]:
+    """``perturbations.csv`` rows of one anchor.
+
+    ``anchor``: its ``anchor``, ``chain``, ``wind_speed``,
+    ``power_tape_length``, ``steering_half_difference`` and ``rho`` (a
+    trims.csv row will do). ``perturbations``: the rows of
+    ``aerodynamic_vsm.frozen_perturbation_march``. ``body_axes``: the
+    anchor's FRD rows in the trim frame; ``ref_lengths``: the ``(b, c)`` the
+    rates are normalised with.
+    """
+    axes = np.asarray(body_axes, dtype=float).reshape(3, 3)
+    span, chord = (float(v) for v in ref_lengths)
+    head = {
+        "anchor": str(anchor["anchor"]), "chain": str(anchor["chain"]),
+        "wind_speed": float(anchor["wind_speed"]),
+        "power_tape_length": float(anchor["power_tape_length"]),
+        "steering_half_difference": float(anchor["steering_half_difference"]),
+        "rho": float(anchor["rho"]),
+    }
+    rows = []
+    for sample in perturbations:
+        rows.append({
+            **head,
+            "v_a": float(sample["v_a"]),
+            **{k: float(sample[k]) for k in (
+                "d_alpha_deg", "d_beta_deg", "d_p_hat", "d_q_hat", "d_r_hat",
+                "alpha_deg", "beta_deg", "p_hat", "q_hat", "r_hat")},
+            "ref_span": span, "ref_chord": chord,
+            **vector_columns("va", sample["va_world"]),
+            **vector_columns("omega", sample["omega_world"]),
+            **vector_columns("force_aero", sample["force_world"]),
+            **vector_columns("moment_aero", sample["moment_world"]),
+            **vector_columns("force_body", sample["force_body"]),
+            **vector_columns("moment_body", sample["moment_body"]),
+            **vector_columns("body_x", axes[0]),
+            **vector_columns("body_y", axes[1]),
+            **vector_columns("body_z", axes[2]),
+            "gamma_converged": bool(sample["gamma_converged"]),
+            "av_stage": sample.get("av_stage") or "",
+        })
+    return rows
+
+
+def load_perturbations(folder):
+    """The ``perturbations.csv`` DataFrame of a sweep folder."""
+    import pandas as pd
+
+    return pd.read_csv(Path(folder) / PERTURBATIONS_FILE, keep_default_na=False,
+                       na_values=["nan", "NaN"])
+
+
+def body_axes_of(table) -> np.ndarray:
+    """``(n, 3, 3)`` FRD rows (trim frame) of a table with body_x/_y/_z columns."""
+    return np.stack([vector(table, f"body_{a}") for a in _AXES], axis=1)
+
+
+def anchor_nodes_path(folder, anchor: str) -> Path:
+    """``<folder>/perturbation/<chain>/step_<n>/nodes.npz`` of ``"<chain>/<n>"``."""
+    chain, step = str(anchor).rsplit("/", 1)
+    return Path(folder) / PERTURBATION_DIR / chain / f"step_{int(step):02d}" / NODES_FILE
+
+
+def save_anchor_nodes(path, *, positions, masses, attitude_rotation, reference_point,
+                      body_axes, kcu_index: int = 0, kcu_mass: float = float("nan"),
+                      system_file: str = "") -> Path:
+    """Write an anchor's node cloud for the equivalent-rotation fit.
+
+    ``positions`` (n, 3): the solved wireframe (wing + bridle + KCU) in the
+    STRUCTURAL frame (KA, KCU at the origin), as the structure solver holds
+    it; ``masses`` (n,): the solve's lumped masses, the KCU node carrying
+    ``kcu_mass`` (the system file's KCU, ``system_file``) plus its bridle
+    share. ``attitude_rotation`` (3, 3) maps the structural frame onto the
+    trim frame about ``reference_point`` (``x_trim = r0 + R (x - r0)``);
+    ``body_axes`` (3, 3): the anchor's centre-panel FRD rows in the trim frame
+    (of the aerodynamic mesh, as in perturbations.csv).
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        path,
+        positions=np.asarray(positions, dtype=float).reshape(-1, 3),
+        masses=np.asarray(masses, dtype=float).ravel(),
+        attitude_rotation=np.asarray(attitude_rotation, dtype=float).reshape(3, 3),
+        reference_point=np.asarray(reference_point, dtype=float).reshape(3),
+        body_axes=np.asarray(body_axes, dtype=float).reshape(3, 3),
+        kcu_index=np.int64(kcu_index),
+        kcu_mass=np.float64(kcu_mass),
+        system_file=np.str_(system_file),
+    )
+    return path
+
+
+def load_anchor_nodes(path) -> dict:
+    """The dict :func:`save_anchor_nodes` wrote (plain arrays and scalars),
+    plus ``positions_trim``, the cloud in the trim frame."""
+    with np.load(Path(path), allow_pickle=False) as data:
+        out = {key: data[key] for key in data.files}
+    out["kcu_index"] = int(out["kcu_index"])
+    out["kcu_mass"] = float(out["kcu_mass"])
+    out["system_file"] = str(out["system_file"])
+    r0, rotation = out["reference_point"], out["attitude_rotation"]
+    out["positions_trim"] = r0 + (out["positions"] - r0) @ rotation.T
+    return out
+
+
+def geometric_reference(system_config: Mapping) -> dict:
+    """``{area, span, chord}`` of a system.yaml (its first kite's wing):
+    the projected area and span it states, chord = area / span."""
+    wing = system_config["components"]["kites"][0]["wing"]["structure"]
+    area, span = float(wing["projected_surface_area"]), float(wing["span"])
+    return {"area": area, "span": span, "chord": area / span}
+
+
 def append_rows(path, rows: list[dict]) -> None:
-    """Append rows to a CSV, writing the header when the file is new."""
+    """Append rows to a CSV, writing the header when the file is new.
+
+    A file written with other columns (an older schema, e.g. before the
+    moment columns) is first rewritten with the union of both, its own
+    columns first; a value a row does not have is written as ``nan``.
+    """
     if not rows:
         return
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    fields = list(rows[0])
     is_new = not path.exists()
+    if not is_new:
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            header = list(reader.fieldnames or [])
+            missing = [f for f in fields if f not in header]
+            old_rows = list(reader) if missing else None
+        if missing:
+            fields = header + missing
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=fields, restval="nan")
+                writer.writeheader()
+                writer.writerows(old_rows)
+        else:
+            fields = header
     with path.open("a", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(handle, fieldnames=fields, restval="nan")
         if is_new:
             writer.writeheader()
         writer.writerows(rows)
 
 
 def load_sweep(folder):
-    """``(trims, polars)`` DataFrames of a sweep folder."""
+    """``(trims, polars)`` DataFrames of a sweep folder. A file written before
+    the moment columns existed gets them as NaN."""
     import pandas as pd
 
     folder = Path(folder)
     trims = pd.read_csv(folder / TRIMS_FILE)
     polars = pd.read_csv(folder / POLARS_FILE, keep_default_na=False,
                          na_values=["nan", "NaN"])
+    for table in (trims, polars):
+        for column in MOMENT_COLUMNS:
+            if column not in table:
+                table[column] = np.nan
     return trims, polars
 
 

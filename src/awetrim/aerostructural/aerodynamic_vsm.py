@@ -1029,6 +1029,42 @@ def run_vsm_package(
     return np.array(results["F_distribution"]), body_aero, results
 
 
+def vsm_force_and_moment(results, solver, reference_point=None) -> tuple[np.ndarray, np.ndarray]:
+    """``(force, moment)`` of one VSM solve, the moment about ``reference_point``.
+
+    VSM's totals (``BodyAerodynamics.compute_results``: ``Fx/Fy/Fz``,
+    ``Mx/My/Mz``) are in the body's own frame -- the global VSM frame of the
+    body as it stands, i.e. the trim (VSM) frame for a trimmed body. They hold
+    every panel force at its aerodynamic centre plus the panel's 2-D pitching
+    moment, the attached-trailed forces and the bridle-line drag at each
+    segment's midpoint. VSM takes the moment about the SOLVER's
+    ``reference_point`` (``Solver(reference_point=...)``, fixed when the
+    solver is built), NOT about the body's ``reference_point`` (the one the
+    ``va`` setter is given, which only places the rotational inflow
+    ``omega x (r - r0)``). The two coincide in the coupled runs, both the
+    KCU / bridle point (``aerodynamic.reference_point``), but nothing enforces
+    it, so the moment is moved here: ``M_r = M_s + (r_s - r) x F``. (VSM also
+    takes the solver's point as the r0 of the bridle lines' rotational
+    inflow, while the panels use the body's: with body rates and the two
+    points apart, the bridle drag itself is off. Keep them equal.)
+
+    ``reference_point`` defaults to the origin; a solver without a
+    ``reference_point`` attribute is taken to use the origin (VSM's default).
+    A result without the totals (``is_only_f_and_gamma_output``) gives NaN
+    for what it lacks.
+    """
+    r = np.zeros(3) if reference_point is None else np.asarray(reference_point, dtype=float).ravel()
+    if "Fx" not in results:
+        return np.full(3, np.nan), np.full(3, np.nan)
+    force = np.array([results["Fx"], results["Fy"], results["Fz"]], dtype=float)
+    if "Mx" not in results:
+        return force, np.full(3, np.nan)
+    moment = np.array([results["Mx"], results["My"], results["Mz"]], dtype=float)
+    r_solver = getattr(solver, "reference_point", None)
+    r_solver = np.zeros(3) if r_solver is None else np.asarray(r_solver, dtype=float).ravel()
+    return force, moment + np.cross(r_solver - r, force)
+
+
 def run_frozen_geometry_alpha_sweep(
     body_aero,
     solver,
@@ -1080,13 +1116,20 @@ def run_frozen_geometry_alpha_sweep(
             reduction). Pass the anchor's full ``Omega_C`` axis to match the
             trim exactly.
         reference_point: reference point r0 for the rotational inflow
-            ``v_rot(r) = omega x (r - r0)``; defaults to the origin.
+            ``v_rot(r) = omega x (r - r0)``, and the point the returned
+            ``moment`` is taken about; defaults to the origin.
 
     Returns:
         One dict per requested alpha with keys ``alpha`` [rad], ``cl``, ``cd``,
-        ``phi_a`` [rad], ``v_a`` [m/s] and ``success``.  A failed solve yields a
-        row with ``success=False`` and ``nan`` coefficients rather than raising,
-        so one bad angle never aborts the sweep.
+        ``phi_a`` [rad], ``v_a`` [m/s], ``success``, and the 3-vectors
+        ``force`` [N] (VSM's total: panels, attached-trailed legs and
+        bridle-line drag) and ``moment`` [N m] (about ``reference_point``,
+        :func:`vsm_force_and_moment`), both in the body's own (VSM) frame,
+        the frame of the imposed freestream. ``phi_a`` keeps its definition, the
+        roll of the summed PANEL force (``F_distribution``, no bridle drag).
+        A failed solve yields a row with ``success=False`` and ``nan``
+        coefficients and vectors rather than raising, so one bad angle never
+        aborts the sweep.
     """
     # phi_a uses the same force-vector definition as the identification dataset;
     # imported locally to avoid a module-load cycle (mirrors the local import in
@@ -1133,12 +1176,14 @@ def run_frozen_geometry_alpha_sweep(
             cd = float(np.mean(np.asarray(results["cd"], dtype=float)))
             total_force = np.asarray(results["F_distribution"], dtype=float).sum(axis=0)
             phi_a = float(aerodynamic_roll(total_force, va_free, radial_axis))
+            force, moment = vsm_force_and_moment(results, solver, reference_point)
             success = True
         except Exception:
             logging.exception(
                 "Frozen alpha sweep: VSM solve failed at alpha=%.2f deg.", alpha_deg
             )
             cl = cd = phi_a = float("nan")
+            force, moment = np.full(3, np.nan), np.full(3, np.nan)
             success = False
         rows.append(
             {
@@ -1148,6 +1193,8 @@ def run_frozen_geometry_alpha_sweep(
                 "phi_a": phi_a,
                 "v_a": float(va_magnitude),
                 "success": success,
+                "force": force,
+                "moment": moment,
             }
         )
     return rows
@@ -1228,10 +1275,14 @@ def frozen_alpha_polar_and_down_circulation(
         ``(rows, gamma_down)``, ``gamma_down`` the march down's circulation at
         ``d_alpha = 0``. ``rows``: one dict per increment, sorted by it: ``d_alpha_deg``,
         ``alpha_body_deg`` (FRD angle of attack of the freestream),
-        ``va_world`` and ``force_world`` (VSM wing force, bridle-line drag
-        included when the body carries the bridle) as 3-vectors in the body's
-        frame, ``gamma_converged`` and ``av_stage``. A failed solve gives NaN
-        forces and ``gamma_converged`` False instead of raising.
+        ``va_world``, ``force_world`` (VSM wing force, bridle-line drag
+        included when the body carries the bridle) and ``moment_world`` (its
+        moment about the body's inflow reference point ``r0``, the trim's
+        moment reference, the KCU / bridle point in the coupled runs; see
+        :func:`vsm_force_and_moment`) as 3-vectors in the body's frame (the
+        trim (VSM) frame of ``total_aero_force_vec`` / ``aero_moment_vec``),
+        ``gamma_converged`` and ``av_stage``. A failed solve gives NaN
+        forces and moments and ``gamma_converged`` False instead of raising.
     """
     import inspect
 
@@ -1274,18 +1325,20 @@ def frozen_alpha_polar_and_down_circulation(
                 solver.solve(body, gamma_distribution=np.array(seed, dtype=float)) if plain
                 else solve_vsm_attached_first(solver, body, seed, accepts_seed=accepts_seed)
             )
-            force = np.array([res["Fx"], res["Fy"], res["Fz"]], dtype=float)
+            force, moment = vsm_force_and_moment(res, solver, r0)
             converged = bool(res.get("gamma_converged", True))
             gamma = res.get("gamma_distribution")
             stage = res.get("av_stage")
         except Exception:
             logging.exception("Frozen polar: VSM solve failed at d_alpha=%.2f deg.", d_alpha)
             force, converged, gamma, stage = np.full(3, np.nan), False, None, None
+            moment = np.full(3, np.nan)
         row = {
             "d_alpha_deg": float(d_alpha),
             "alpha_body_deg": float(np.rad2deg(alpha)),
             "va_world": va,
             "force_world": force,
+            "moment_world": moment,
             "gamma_converged": converged,
             "av_stage": stage,
         }
@@ -1302,6 +1355,306 @@ def frozen_alpha_polar_and_down_circulation(
             gamma_down = seed
     rows[0.0] = centre
     return [rows[float(d)] for d in steps], gamma_down
+
+
+# ───────────────────────────────── frozen-geometry perturbations (6-DOF tables)
+@dataclasses.dataclass(frozen=True)
+class AnchorInflow:
+    """The inflow of a trimmed body, in its centre-panel FRD axes.
+
+    ``axes``: FRD rows in the body's (trim) frame. ``r0``: the inflow and
+    moment reference point (the KCU / bridle point of the trim). ``alpha``,
+    ``beta`` [rad] and ``speed`` [m/s] are those of the AIR-RELATIVE KITE
+    velocity at ``r0``, ``u = -va``: ``alpha = atan2(u_z, u_x)``, ``beta =
+    asin(u_y / |u|)`` in FRD, so ``beta > 0`` is a kite slipping to starboard
+    (the relative wind from its right). ``omega_body``: the trim's own
+    angular velocity (the course frame's transport rate) in FRD [rad/s].
+    """
+
+    axes: np.ndarray
+    r0: np.ndarray
+    speed: float
+    alpha: float
+    beta: float
+    omega_body: np.ndarray
+
+    @classmethod
+    def of(cls, body_aero, body_axes=None, reference_point=None) -> "AnchorInflow":
+        from awetrim.aerodynamics.apparent_wind import inflow_state_of
+
+        va0, omega, r0 = inflow_state_of(body_aero)
+        if va0 is None:
+            raise ValueError("body_aero carries no single freestream va to perturb.")
+        axes = body_centre_panel_axes(body_aero) if body_axes is None else np.asarray(body_axes, float)
+        u = axes @ (-np.asarray(va0, dtype=float))
+        speed = float(np.linalg.norm(u))
+        return cls(
+            axes=axes,
+            r0=np.asarray(r0 if reference_point is None else reference_point, dtype=float).ravel(),
+            speed=speed,
+            alpha=float(np.arctan2(u[2], u[0])),
+            beta=float(np.arcsin(np.clip(u[1] / speed, -1.0, 1.0))),
+            omega_body=axes @ np.asarray(omega, dtype=float).ravel(),
+        )
+
+    def inflow(self, d_alpha_deg=0.0, d_beta_deg=0.0, d_rates_hat=(0.0, 0.0, 0.0), *,
+               ref_lengths, speed=None):
+        """``(va, omega, alpha, beta, rates_hat)`` of a perturbation: the
+        freestream ``va`` and angular velocity ``omega`` in the trim frame,
+        the absolute FRD ``alpha``, ``beta`` [rad] and ``(p_hat, q_hat,
+        r_hat)`` (the trim's own rates plus ``d_rates_hat``). ``speed``
+        replaces ``|v_a|`` (default: the anchor's)."""
+        speed = self.speed if speed is None else float(speed)
+        alpha = self.alpha + np.deg2rad(float(d_alpha_deg))
+        beta = self.beta + np.deg2rad(float(d_beta_deg))
+        u = speed * np.array(
+            [np.cos(alpha) * np.cos(beta), np.sin(beta), np.sin(alpha) * np.cos(beta)]
+        )
+        scale = 2.0 * speed / np.array([float(ref_lengths[0]), float(ref_lengths[1]), float(ref_lengths[0])])
+        omega_body = self.omega_body + np.asarray(d_rates_hat, dtype=float).ravel() * scale
+        return (
+            -(self.axes.T @ u),
+            self.axes.T @ omega_body,
+            float(alpha),
+            float(beta),
+            omega_body / scale,
+        )
+
+
+def _solver_about(solver, reference_point, gamma_loop_type=None):
+    """``solver``, or a shallow copy whose moment reference point is
+    ``reference_point``: VSM takes the moments AND the bridle lines'
+    rotational inflow about the solver's point (:func:`vsm_force_and_moment`),
+    so the two must be the body's. ``gamma_loop_type`` (None: the solver's
+    own) selects VSM's circulation loop of the copy."""
+    current = getattr(solver, "reference_point", None)
+    moves = current is not None and not np.allclose(
+        np.asarray(current, dtype=float), reference_point
+    )
+    relooped = gamma_loop_type is not None and gamma_loop_type != getattr(
+        solver, "gamma_loop_type", None
+    )
+    if not (moves or relooped):
+        return solver
+    moved = copy.copy(solver)
+    if moves:
+        moved.reference_point = np.asarray(reference_point, dtype=float).copy()
+    if relooped:
+        moved.gamma_loop_type = str(gamma_loop_type)
+    return moved
+
+
+def _set_inflow(body, va, omega, r0) -> None:
+    rate = float(np.linalg.norm(omega))
+    axis = omega / rate if rate > 1e-12 else np.array([0.0, 0.0, -1.0])
+    type(body).va.fset(
+        body, va, body_rates=rate, body_axis=axis, reference_point=r0,
+        rates_in_body_frame=True,
+    )
+
+
+def _solve_perturbed(body, solver, anchor: AnchorInflow, point, seed, *, ref_lengths,
+                     accepts_seed: bool, speed=None) -> tuple[dict, np.ndarray | None]:
+    """One frozen solve of ``body`` (modified in place) at ``point`` =
+    ``(d_alpha_deg, d_beta_deg, d_rates_hat)``. ``(row, gamma)``; a failed
+    solve gives NaN loads and ``gamma_converged`` False, and returns the seed."""
+    from awetrim.aerodynamics.vsm_quasi_steady import solve_vsm_attached_first
+
+    d_alpha, d_beta, d_rates = point
+    va, omega, alpha, beta, hats = anchor.inflow(
+        d_alpha, d_beta, d_rates, ref_lengths=ref_lengths, speed=speed
+    )
+    nan3 = np.full(3, np.nan)
+    try:
+        _set_inflow(body, va, omega, anchor.r0)
+        res = (
+            solver.solve(body, gamma_distribution=np.array(seed, dtype=float))
+            if seed is not None
+            else solve_vsm_attached_first(solver, body, None, accepts_seed=accepts_seed)
+        )
+        force, moment = vsm_force_and_moment(res, solver, anchor.r0)
+        converged = bool(res.get("gamma_converged", True)) and bool(
+            np.all(np.isfinite(force)) and np.all(np.isfinite(moment))
+        )
+        gamma, stage = res.get("gamma_distribution"), res.get("av_stage")
+    except Exception:
+        logging.exception(
+            "Frozen perturbation: VSM solve failed at d_alpha=%.2f, d_beta=%.2f deg, "
+            "d_rates_hat=%s.", d_alpha, d_beta, d_rates,
+        )
+        force, moment, converged, gamma, stage = nan3, nan3, False, None, None
+    row = {
+        "d_alpha_deg": float(d_alpha),
+        "d_beta_deg": float(d_beta),
+        "d_p_hat": float(d_rates[0]), "d_q_hat": float(d_rates[1]), "d_r_hat": float(d_rates[2]),
+        "alpha_deg": float(np.rad2deg(alpha)),
+        "beta_deg": float(np.rad2deg(beta)),
+        "p_hat": float(hats[0]), "q_hat": float(hats[1]), "r_hat": float(hats[2]),
+        "v_a": float(anchor.speed if speed is None else speed),
+        "va_world": va,
+        "omega_world": omega,
+        "force_world": force,
+        "moment_world": moment,
+        "force_body": anchor.axes @ force,
+        "moment_body": anchor.axes @ moment,
+        "gamma_converged": converged,
+        "av_stage": stage,
+    }
+    return row, (gamma if converged and gamma is not None else seed)
+
+
+def _accepts_seed(solver) -> bool:
+    import inspect
+
+    try:
+        return "gamma_distribution" in inspect.signature(solver.solve).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def frozen_geometry_perturbation(
+    body_aero,
+    solver,
+    *,
+    d_alpha_deg: float = 0.0,
+    d_beta_deg: float = 0.0,
+    rates_hat=(0.0, 0.0, 0.0),
+    ref_lengths,
+    body_axes: np.ndarray | None = None,
+    gamma_trim: np.ndarray | None = None,
+    reference_point: np.ndarray | None = None,
+    speed: float | None = None,
+    gamma_loop_type: str | None = None,
+) -> dict:
+    """Loads of a TRIMMED body on its frozen shape at a perturbed inflow.
+
+    ``body_aero`` is the body a trim returned (trimmed attitude, deformed
+    shape, the trim's inflow set; not modified, a copy is solved). The
+    perturbation is taken in the anchor's centre-panel FRD axes
+    (``body_axes``, default :func:`body_centre_panel_axes`), on the
+    air-relative kite velocity at the inflow reference point r0 (the KCU):
+
+    * ``|v_a|`` is kept (``speed`` overrides it, for comparing with another
+      state), the angle of attack and side slip become ``alpha0 +
+      d_alpha_deg`` and ``beta0 + d_beta_deg`` (:class:`AnchorInflow`:
+      ``alpha = atan2(w, u)``, ``beta = asin(v / |v_a|)``, ``beta > 0`` = the
+      relative wind from the right);
+    * the angular velocity is the trim's own (the course frame's transport
+      rate) plus ``rates_hat = (dp_hat, dq_hat, dr_hat)`` scaled by
+      ``p_hat = b p / 2 v_a``, ``q_hat = c q / 2 v_a``, ``r_hat = b r / 2 v_a``
+      with ``ref_lengths = (b, c)``, imposed as VSM's rotational inflow
+      ``-omega x (r - r0)``;
+    * the solver and the body both take r0 as their reference point
+      (:func:`_solver_about`), so the moment is about the KCU and the bridle
+      lines see the same rotational inflow as the panels;
+    * ``gamma_loop_type`` (None: the solver's own) selects VSM's circulation
+      loop for these solves, e.g. ``"casadi_newton"`` (exact-Jacobian Newton,
+      AV included), which converges near the stall where ``"anderson"``
+      limit-cycles; the solver passed is not modified.
+
+    One VSM solve on the unchanged geometry (no re-trim, no structural
+    re-solve), seeded with ``gamma_trim`` when given (attached-first cold
+    start otherwise). For several points use
+    :func:`frozen_perturbation_march`, which seeds each solve from its
+    neighbour and walks the stall the way the polar does.
+
+    Returns a dict: the increments ``d_alpha_deg``, ``d_beta_deg``,
+    ``d_p_hat``, ``d_q_hat``, ``d_r_hat``; the absolute ``alpha_deg``,
+    ``beta_deg``, ``p_hat``, ``q_hat``, ``r_hat`` and ``v_a``; ``va_world``
+    and ``omega_world`` (the imposed freestream and angular velocity, trim
+    frame); ``force_world`` / ``moment_world`` (VSM total, bridle-line drag
+    included, about r0, trim frame) and ``force_body`` / ``moment_body``
+    (the same in the anchor's FRD axes); ``gamma_converged`` and
+    ``av_stage``. A failed solve gives NaN loads and ``gamma_converged``
+    False instead of raising.
+    """
+    anchor = AnchorInflow.of(body_aero, body_axes, reference_point)
+    solver = _solver_about(solver, anchor.r0, gamma_loop_type)
+    body = copy.deepcopy(body_aero)
+    row, _ = _solve_perturbed(
+        body, solver, anchor, (d_alpha_deg, d_beta_deg, tuple(rates_hat)), gamma_trim,
+        ref_lengths=ref_lengths, accepts_seed=_accepts_seed(solver), speed=speed,
+    )
+    return row
+
+
+def frozen_perturbation_march(
+    body_aero,
+    solver,
+    points,
+    *,
+    ref_lengths,
+    body_axes: np.ndarray | None = None,
+    gamma_trim: np.ndarray | None = None,
+    reference_point: np.ndarray | None = None,
+    gamma_loop_type: str | None = None,
+) -> list[dict]:
+    """:func:`frozen_geometry_perturbation` at many ``points``, in order.
+
+    ``points``: ``(d_alpha_deg, d_beta_deg, (dp_hat, dq_hat, dr_hat))``
+    tuples. They are solved along LINES of fixed ``(d_beta, rates)``, each
+    marched in angle of attack as the frozen polar is
+    (:func:`frozen_alpha_polar_and_down_circulation`): its ``d_alpha = 0``
+    first, then up to the line's largest increment, then down to its
+    smallest; every row but the 0 one is of the march down (the realistic
+    stall branch). A line without a 0 point still starts there (that solve is
+    not reported). A line's 0 solve is seeded from the nearest line already
+    solved with the same rates and side-slip sign and a smaller ``|d_beta|``
+    (side slip marched outward), else from the zero-rate line at the same
+    ``d_beta``, else from ``gamma_trim``.
+
+    ``gamma_loop_type``: as :func:`frozen_geometry_perturbation`.
+
+    Returns one row per point, in the order given (see
+    :func:`frozen_geometry_perturbation` for the keys).
+    """
+    anchor = AnchorInflow.of(body_aero, body_axes, reference_point)
+    solver = _solver_about(solver, anchor.r0, gamma_loop_type)
+    accepts_seed = _accepts_seed(solver)
+    body = copy.deepcopy(body_aero)
+
+    def key_of(point):
+        _d_alpha, d_beta, rates = point
+        return float(d_beta), tuple(float(r) for r in np.asarray(rates, dtype=float).ravel())
+
+    points = [(float(p[0]), float(p[1]), tuple(float(r) for r in np.ravel(p[2]))) for p in points]
+    lines: dict[tuple, set] = {}
+    for point in points:
+        lines.setdefault(key_of(point), set()).add(point[0])
+    order = sorted(lines, key=lambda k: (any(k[1]), abs(k[0]), np.sign(k[0])))
+    centre_gamma: dict[tuple, np.ndarray | None] = {}
+    solved: dict[tuple, dict] = {}
+
+    def seed_for(key):
+        d_beta, rates = key
+        same = [k for k in centre_gamma if k[1] == rates and np.sign(k[0]) in (0.0, np.sign(d_beta))
+                and abs(k[0]) < abs(d_beta)]
+        if same:
+            return centre_gamma[max(same, key=lambda k: abs(k[0]))]
+        if (d_beta, (0.0, 0.0, 0.0)) in centre_gamma:
+            return centre_gamma[(d_beta, (0.0, 0.0, 0.0))]
+        return gamma_trim
+
+    for key in order:
+        d_beta, rates = key
+        steps = np.unique(np.append(np.array(sorted(lines[key])), 0.0))
+
+        def solve(d_alpha, seed, _key=key):
+            return _solve_perturbed(
+                body, solver, anchor, (float(d_alpha), _key[0], _key[1]), seed,
+                ref_lengths=ref_lengths, accepts_seed=accepts_seed,
+            )
+
+        centre, seed = solve(0.0, seed_for(key))
+        centre_gamma[key] = seed
+        for d_alpha in steps[steps > 0.0]:
+            row, seed = solve(d_alpha, seed)
+            solved[(float(d_alpha), d_beta, rates)] = row
+        for d_alpha in steps[steps < steps.max()][::-1]:
+            row, seed = solve(d_alpha, seed)
+            solved[(float(d_alpha), d_beta, rates)] = row
+        solved[(0.0, d_beta, rates)] = centre
+    return [solved[p] for p in points]
 
 
 def plot_aero_forces_with_frames(

@@ -348,7 +348,22 @@ src/awetrim/
   identification/    🟡  ROM aero-coefficient identification: the
                          aerostructural sweep dataset (aerostructural_dataset.py:
                          trims.csv / polars.csv of run_identification_sweep.py,
-                         dimensional, vectors as _x/_y/_z in the trim frame;
+                         dimensional, vectors as _x/_y/_z in the trim frame,
+                         incl. the aero moment moment_aero_* about the KCU /
+                         bridle point (NaN in files written before it);
+                         perturbations.csv (--perturbations: frozen-shape
+                         d_alpha / d_beta / d_rates_hat solves of every
+                         anchor, loads in the trim frame and the anchor's
+                         FRD) and each anchor's node cloud + masses
+                         (perturbation/<chain>/step_<n>/nodes.npz,
+                         structural frame, for the 6-DOF frame fit);
+                         rigid_body_coefficients.py (the 6-DOF coefficient
+                         file "awe-kite-6dof-coeffs": one fixed body frame by
+                         mass-weighted Kabsch fits of the node clouds, inputs
+                         at the CoM, moments about the bridle point, terms by
+                         grouped-CV selection sampled onto tables, `evaluate`
+                         = the reference interpolator; format in
+                         docs/identification/kite_6dof_coefficients.md);
                          coefficient_tables -> CL/CD samples and the
                          theta_b / phi_a trim samples of paper App. D), tidy
                          dataset (aero_dataset.py, AS + EKF sources, shared schema),
@@ -658,7 +673,7 @@ Optional but recommended:
 
 Results layout (convention):
 
-- `results/<kite_name>/identification/<fidelity>/sweep/` — the step-3 dataset (`trims.csv`, `polars.csv`, `<chain>/step_<n>/sim_output.h5`); `identification/rom_aerostructural/` — the ROM it gives.
+- `results/<kite_name>/identification/<fidelity>/sweep/` — the step-3 dataset (`trims.csv`, `polars.csv`, `<chain>/step_<n>/sim_output.h5`); `identification/rom_aerostructural/` — the ROM it gives; `identification/<fidelity>/rom_6dof/` — the rigid-body 6-DOF coefficient file (`identify_6dof_coefficients.py`, from `sweep/perturbations.csv`).
 - `results/<kite_name>/<analysis_type>/sim_output.h5` — aerostructural coupled-solver outputs.
 - `results/<kite_name>/ekf/` — EKF outputs and diagnostics.
 

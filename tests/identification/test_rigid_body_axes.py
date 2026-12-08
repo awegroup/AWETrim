@@ -304,3 +304,117 @@ def test_loaded_masses_carry_the_kcu_and_the_bridle(kite_files):
 
     assert masses[structure.kcu] >= kcu_mass  # KCU node also carries a bridle share
     assert masses.sum() > wing_mass + kcu_mass  # bridle lines are in there too
+
+
+# --------------------------------------------------------------------------
+# the sign of the body y axis on the real kite (FRD +y = starboard)
+# --------------------------------------------------------------------------
+
+def _pilot_right(structure):
+    """The kite's own right, from the geometry alone: forward (trailing ->
+    leading edge, mean over the struts) crossed with up (KCU -> canopy).
+    A pilot facing ``forward`` with the head ``up`` has the right hand along
+    ``forward x up``; nothing here reads FRD_IN_STRUC."""
+    pos = structure.positions
+    le, te = wing_le_te_indices(structure)
+    forward = np.mean(pos[le] - pos[te], axis=0)
+    wing = sorted({n for station in structure.stations for n in station})
+    up = np.mean(pos[wing], axis=0) - pos[structure.kcu]
+    right = np.cross(forward, up)
+    return right / np.linalg.norm(right)
+
+
+def test_lei_v3_body_y_points_to_the_starboard_tip(full_model):
+    """The structure frame's +y is the kite's right wing (starboard), so the
+    centre-panel triad is FRD on the real geometry and FRD_IN_STRUC holds."""
+    pos = full_model.positions
+    le, te = wing_le_te_indices(full_model)
+    axes = compute_centre_panel_axes(pos, le, te).axes
+    right = _pilot_right(full_model)
+    assert right @ np.array([0.0, 1.0, 0.0]) > 0.99  # structural +y is starboard
+    assert axes[1] @ right > 0.99
+    # x_K forward, z_K from the canopy down to the KCU.
+    assert np.all((pos[le] - pos[te]) @ axes[0] > 0.0)
+    wing = sorted({n for station in full_model.stations for n in station})
+    assert np.all((pos[wing] - pos[full_model.kcu]) @ axes[2] < 0.0)
+    # The +y tip is the starboard tip.
+    tip = pos[wing][np.argmax(pos[wing][:, 1])]
+    assert tip @ axes[1] > 0.0
+
+
+def _steering_tape_sides(nodes, connectivity, tapes, kcu, axes):
+    """Body-y coordinate of the upper (non-KCU) end of each steering tape."""
+    sides = []
+    for tape in tapes:
+        top = [int(n) for n in connectivity[tape] if int(n) != kcu]
+        assert len(top) == 1
+        sides.append(float((nodes[top[0]] - nodes[kcu]) @ axes[1]))
+    return sides
+
+
+def test_positive_steering_shortens_the_starboard_tape(full_model):
+    """u_s > 0 (positive steering half-difference) shortens the FIRST steering
+    tape of the readers' order (coupled_solver.update_steering_tape_actuation),
+    and that tape, with every line above it, is on the starboard side: pulling
+    the starboard wing turns the kite to its right, the turn the ROM's u_s > 0
+    means (docs/identification/rom_aerostructural.tex)."""
+    from awetrim.aerostructural.coupled.coupled_solver import (
+        update_steering_tape_actuation,
+    )
+    from awetrim.aerostructural.wireframe import structural_geometry_io
+    from awetrim.aerostructural.wireframe.reduce_fem import reduce_fem_geometry
+
+    le, te = wing_le_te_indices(full_model)
+    axes = compute_centre_panel_axes(full_model.positions, le, te).axes
+
+    # Full model (Billow) and its wireframe reduction (the sweep's fidelity)
+    # order the two tapes the same way: starboard first.
+    resolved = full_model.resolved()
+    full_tapes, full_conn = resolved[5], resolved[10]
+    assert _steering_tape_sides(
+        resolved[0], full_conn, full_tapes, full_model.kcu, axes
+    ) == pytest.approx([0.307, -0.307], abs=0.01)
+    wire = structural_geometry_io.main(reduce_fem_geometry(full_model))
+    wire_nodes, wire_tapes, wire_conn = wire[0], wire[5], wire[7]
+    wire_sides = _steering_tape_sides(wire_nodes, wire_conn, wire_tapes, 0, axes)
+    assert wire_sides[0] > 0.0 > wire_sides[1]
+
+    # Every wing node the first tape pulls on (through the bridle, without
+    # crossing the KCU or the depower tape) is on the starboard half.
+    index = full_model.index
+    adjacency = {}
+    for segment in full_model.bridle_segments:
+        a, b = (index[p] for p in segment["points"])
+        adjacency.setdefault(a, set()).add(b)
+        adjacency.setdefault(b, set()).add(a)
+    depower_top = next(
+        int(n) for n in full_conn[resolved[4]] if int(n) != full_model.kcu
+    )
+    wing = {n for station in full_model.stations for n in station}
+    for tape, sign in zip(full_tapes, (1.0, -1.0)):
+        top = next(int(n) for n in full_conn[tape] if int(n) != full_model.kcu)
+        seen, stack, reached = {top}, [top], set()
+        while stack:
+            for m in adjacency.get(stack.pop(), ()):
+                if m in (full_model.kcu, depower_top) or m in seen:
+                    continue
+                seen.add(m)
+                (reached.add if m in wing else stack.append)(m)
+        assert reached
+        assert np.all(sign * (full_model.positions[sorted(reached)] @ axes[1]) > 0.0)
+
+    # A positive half-difference shortens the first tape, lengthens the second.
+    class _Lines:
+        def __init__(self, lengths):
+            self.extract_rest_length = np.array(lengths, dtype=float)
+
+        def update_rest_length(self, index, delta):
+            self.extract_rest_length[index] += delta
+
+    lines = _Lines([1.6, 1.6])
+    half_difference, done, _ = update_steering_tape_actuation(
+        {"structural_solver": "wireframe"}, lines, None, None, [0, 1],
+        (1.6, 1.6), 0.1, 0.0,
+    )
+    assert done and half_difference == pytest.approx(0.1)
+    np.testing.assert_allclose(lines.extract_rest_length, [1.5, 1.7])

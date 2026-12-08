@@ -2,6 +2,127 @@
 
 ## Unreleased
 
+### Identification: the rigid-body 6-DOF coefficient file
+
+- `awetrim.identification.rigid_body_coefficients` and
+  `examples/3_rom_identification/identify_6dof_coefficients.py` turn the sweep's
+  frozen-shape perturbations into `kite_6dof_coeffs.json` (`format:
+  "awe-kite-6dof-coeffs"`, version 1; `docs/identification/kite_6dof_coefficients.md`):
+  body-axis (FRD) `CX..Cn` on regular grids over (alpha, beta, u_p, u_s, v_a) plus rate
+  derivatives over (alpha, u_p, u_s, v_a), multilinear interpolation only (`evaluate`,
+  the reference interpolator, and ~50 check points).
+- One fixed body frame: the centre-panel FRD axes of the powered symmetric trim, every
+  anchor mapped onto it by its equivalent rotation (`equivalent_rotation`,
+  mass-weighted Kabsch of the node cloud about the CG; residuals per anchor in
+  `provenance`). `v_a`, alpha, beta and the rates are those of the rigid body's CoM
+  (`reference.angle_reference_point`; each row re-expressed exactly,
+  `v_cg = v_kcu + omega x r_cg`), moments stay about the bridle point; moments are
+  normalised from the dimensional loads (l, n on q S b, m on q S c, geometric S, b).
+- Non-converged solves are dropped (`coverage` per anchor and input). Terms per
+  coefficient by `aero_polynomial.select_model` (CV RMSE, folds by anchor); lateral
+  coefficients only get terms odd in (beta, u_s, p_hat, r_hat), so the mirror symmetry
+  is exact. Rigid-body block from the anchor's node masses (the sweep's system file),
+  KCU drag areas, added mass `2 m_wing` normal to the canopy (flat-plate cross-check).
+- Term selection on a subset (`--selection-anchors`, default 120): the terms are
+  selected on about that many whole anchors spread evenly over every chain (always
+  with the reference anchor, every alpha / beta / rate line intact), then refitted on
+  all rows (`fit_all(selection_anchors_n=...)`, `refit_terms`). The selection's cost
+  grows faster than the data (37 anchors 4 min, 115 anchors 17 min); the refit does
+  not. `0` selects on all anchors. Recorded as `provenance.term_selection`.
+- Runs on a perturbation stage still in progress (read only; `provenance.partial_sweep`,
+  `anchors_included`); such a file is for trials only. Built from simulations only.
+- The coefficients as stability derivatives, built up from Malz et al.'s (2019)
+  AP2 structure (`--lateral-model stepwise`, `--longitudinal-model stepwise`, the
+  defaults; `MALZ_BASELINE`, `CANDIDATE_GROUPS`, `DerivativeModel`,
+  `fit_derivative_model`, `derivative_tables`;
+  `docs/identification/kite_6dof_model_structure.md`). The baseline: Malz's terms
+  with steering for the aileron and rudder and depower for the elevator, every
+  derivative quadratic in alpha. Term groups, each one physical effect (depower
+  schedules, alpha splines in the wing's angle of attack for the stall, side-slip
+  saturation, steering combined with side slip and the rates, ...), enter by
+  stepwise regression (Klein & Morelli): the group with the largest gain in
+  held-out-anchor prediction error enters if it gains at least 3 %, and earlier
+  groups leave if they cost less than 1.5 %. Weighted least squares, trims 20x,
+  lateral rows with their mirror images, rates within 0.1 of the trim (past that
+  the loads curve in the rates, which the linear rate tables cannot hold). On the
+  LEI-V3's base stage the lateral side takes 5 groups (29 terms) and the
+  longitudinal side 6 (33 terms); the path is stored in
+  `provenance.<side>_model.fit.path`. Against the selected polynomials it replaces:
+  the polynomial lateral fit got the derivative ratios that set the steady turn
+  wrong (turns 16-38 % fast, a spin at low alpha), and the polynomial longitudinal
+  fit, selected over every row, missed the depowered trims by 11-19 % in drag. The
+  polynomials stay selectable (`polynomial`).
+- The LEI-V3 coefficient file ships: `data/LEI-V3-KITE/kite_6dof_coeffs.json`, the
+  stepwise model on the complete base perturbation stage (421 anchors), rigid body
+  re-massed to `system.yaml` (8.4 kg KCU). `identify_6dof_coefficients.py
+  --no-extension` fits the base stage alone (`load_samples(include_extension=False)`,
+  `provenance.extension_stage`); the extension stage enters a later file.
+- `--trim-share` (`fit_all(trim_share=...)`, `refit_terms`, `trim_weights`): with a
+  polynomial model, the final least-squares fit weights each anchor's trim row to that
+  share of the anchor's weight (default 0.2, ~19x with 78 rows; a share, so it holds as
+  stages add rows). `aero_polynomial.fit_terms` and its CV take optional weights.
+- Mass variants (`examples/3_rom_identification/remass_6dof_coefficients.py`,
+  `remass_cloud`). The aerodynamic tables are kept, and the rigid body comes from
+  another system file, e.g. system.yaml's 8.4 kg KCU: 19.2 kg, CoM 5.2 m above the
+  bridle point, against 35.6 kg and 3.6 m. The reference points stay put, and
+  `provenance.rigid_body_variant` records the change.
+- Longitudinal polynomials evaluated on the anchors' (u_p, u_s, v_a) support
+  (`input_support`, `InputSupport`, `provenance.input_support`). v_a is held to the
+  anchors' range at each u_p and u_s to the steering chains' range. The sweep flies
+  depowered anchors slowly, so the u_p x v_a terms were unknown off the chains, and at
+  depowered and fast (the reel-in) they turned the lift negative.
+- Rate tables held outside the angle-of-attack range of the rate rows
+  (`rate_alpha_range`, `hold_rate_alpha`, `provenance.rate_alpha_hold_deg`). `fit_all`,
+  `static_tables` and `rate_tables` take a subset of the coefficients.
+- Perturbation extension stage (`run_identification_sweep.py --perturbation-extension`,
+  `sweep.perturbation.extension.grids`, rows in `perturbations_extension.csv`): 168 more
+  points per anchor where a hard turn takes the 6-DOF kite and the base set does not
+  reach. Rates at alpha offsets of -8 to +12 deg, rates of 0.2 and 0.3, rates with side
+  slip to 25 deg, roll and yaw rate together, and a wider alpha-beta cross grid. Each
+  grid is a full cross product, and points of the base set are left out. Resumable per
+  anchor. `load_samples` appends the extension rows of the anchors it keeps.
+
+### Identification: frozen-geometry perturbations for 6-DOF tables
+
+- `aerodynamic_vsm.frozen_geometry_perturbation` / `frozen_perturbation_march`
+  solve a trimmed body on its frozen shape at a perturbed angle of attack, side slip
+  (`beta = asin(v / |v_a|)` of the air-relative kite velocity at the KCU in the
+  anchor's centre-panel FRD axes, `beta > 0` = slipping to starboard) and body
+  rates (`p_hat = b p / 2 v_a`, `q_hat = c q / 2 v_a`, `r_hat = b r / 2 v_a`, on top
+  of the anchor's own) at the anchor's `|v_a|`, with forces and moments about the
+  KCU in the trim frame and in the anchor's FRD axes. A failed solve gives NaN rows.
+- `run_identification_sweep.py --perturbations [ANCHOR ...]` (wireframe; never part
+  of a full run) solves the grid of the new `sweep.perturbation` block of
+  `identification.yaml` (78 points: alpha -10..25 deg, side slip to +-25 deg, each
+  rate +-0.02 / +-0.05 / +-0.1, alpha x beta and beta x r_hat crosses) for every saved
+  anchor into `sweep/perturbations.csv` (`aerostructural_dataset.perturbation_rows`,
+  `load_perturbations`), and each anchor's node cloud and lumped masses into
+  `sweep/perturbation/<chain>/step_<n>/nodes.npz` (`save_anchor_nodes` /
+  `load_anchor_nodes`). Resumable per anchor. The rates are normalised with the
+  geometric span and area / span of `system.yaml` (`geometric_reference`); the node
+  masses are the sweep's own `system_file`'s, used as they are. The shape is frozen
+  per perturbation by design (no structural re-solve).
+- `sweep.perturbation.gamma_loop_type` selects VSM's circulation loop for these solves
+  (`frozen_perturbation_march(..., gamma_loop_type=)`; absent: the case's own). The
+  LEI-V3 sets `casadi_newton`: on the 6 m/s powered anchor 3 of 78 points do not
+  converge against 18 with `anderson`, which limit-cycles near the stall; the two agree
+  to 1e-7 in attached flow, and the march takes about as long.
+
+### Identification: the aerodynamic moments are kept
+
+- `trims.csv` and `polars.csv` gain `moment_aero_x/_y/_z`: the moment of
+  `force_aero_*` (wing plus bridle-line drag) about the KCU / bridle point, in the
+  same trim (VSM) frame as the forces (`trim_row` from the trim's `aero_moment_vec`,
+  `polar_rows` from the polar's new `moment_world`). `load_sweep` reads older files
+  with NaN moments, and `append_rows` widens an older file before appending.
+- `aerodynamic_vsm.run_frozen_alpha_polar_about_trim` rows carry `moment_world`;
+  `run_frozen_geometry_alpha_sweep` rows add `force` and `moment` vectors (existing
+  keys unchanged). `vsm_force_and_moment` moves VSM's moment, which VSM takes about
+  the SOLVER's `reference_point`, to the point asked.
+- `data/LEI-V3-KITE/README_struc_files.md` named structural +y the left tip; it is
+  the starboard tip (aircraft FRD +y, as the code already assumed). A test pins it,
+  and that a positive steering half-difference shortens the starboard tape.
+
 ### Server: ROM forces at one state and the power-tape match to another model
 
 - `POST /aero_forces` (stateless) returns the ROM's lift and drag at one power tape
