@@ -52,6 +52,11 @@
   wrong (turns 16-38 % fast, a spin at low alpha), and the polynomial longitudinal
   fit, selected over every row, missed the depowered trims by 11-19 % in drag. The
   polynomials stay selectable (`polynomial`).
+- The LEI-V3 coefficient file ships: `data/LEI-V3-KITE/kite_6dof_coeffs.json`, the
+  stepwise model on the complete base perturbation stage (421 anchors), rigid body
+  re-massed to `system.yaml` (8.4 kg KCU). `identify_6dof_coefficients.py
+  --no-extension` fits the base stage alone (`load_samples(include_extension=False)`,
+  `provenance.extension_stage`); the extension stage enters a later file.
 - `--trim-share` (`fit_all(trim_share=...)`, `refit_terms`, `trim_weights`): with a
   polynomial model, the final least-squares fit weights each anchor's trim row to that
   share of the anchor's weight (default 0.2, ~19x with 78 rows; a share, so it holds as

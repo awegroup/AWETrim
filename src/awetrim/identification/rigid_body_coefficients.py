@@ -988,7 +988,7 @@ def _jsonable(value):
 
 # ─────────────────────────────────────────────────────────────────── pipeline
 def load_samples(folder, *, expected_rows: int | None = None,
-                 extension_rows: int | None = None):
+                 extension_rows: int | None = None, include_extension: bool = True):
     """``perturbations.csv`` of a sweep folder, read without touching it
     (a run may still be appending): unparsable lines are skipped and, with
     ``expected_rows``, any anchor with another row count (a partial last
@@ -997,7 +997,7 @@ def load_samples(folder, *, expected_rows: int | None = None,
     With ``perturbations_extension.csv`` present, its rows are appended for
     the anchors the base file keeps (checked against ``extension_rows`` the
     same way); an anchor without extension rows enters with its base rows
-    only."""
+    only. ``include_extension=False`` reads the base stage alone."""
     import pandas as pd
 
     def read(name, expected):
@@ -1009,7 +1009,7 @@ def load_samples(folder, *, expected_rows: int | None = None,
         return table
 
     table = read(ds.PERTURBATIONS_FILE, expected_rows)
-    if (Path(folder) / ds.PERTURBATIONS_EXTENSION_FILE).exists():
+    if include_extension and (Path(folder) / ds.PERTURBATIONS_EXTENSION_FILE).exists():
         ext = read(ds.PERTURBATIONS_EXTENSION_FILE, extension_rows)
         table = pd.concat([table, ext[ext.anchor.isin(set(table.anchor))]], ignore_index=True)
     return table.reset_index(drop=True)

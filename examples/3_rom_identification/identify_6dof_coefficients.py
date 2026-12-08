@@ -79,7 +79,7 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
              min_improvement: float, verbose: bool, note: str = "",
              selection_anchors: int | None = 120,
              lateral_model: str = "stepwise", trim_share: float = 0.2,
-             longitudinal_model: str = "stepwise") -> tuple[dict, dict]:
+             longitudinal_model: str = "stepwise", extension: bool = True) -> tuple[dict, dict]:
     kite_dir = ROOT / "data" / kite
     yaml_file = kite_dir / "identification.yaml"
     fidelity, spec = ds.identification_settings(yaml_file, "sweep", fidelity)
@@ -97,7 +97,10 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
 
     trims = pd.read_csv(sweep / ds.TRIMS_FILE)
     rows = rb.load_samples(sweep, expected_rows=len(perturbation_jobs(spec)),
-                           extension_rows=len(perturbation_extension_jobs(spec)))
+                           extension_rows=len(perturbation_extension_jobs(spec)),
+                           include_extension=extension)
+    n_ext = int(rows.anchor[rows.d_alpha_deg.notna()].groupby(rows.anchor).size().gt(
+        len(perturbation_jobs(spec))).sum()) if extension else 0
     if rows.empty:
         raise SystemExit(f"no complete anchor in {sweep / ds.PERTURBATIONS_FILE}")
     clouds = rb.load_clouds(sweep, sorted(set(rows.anchor)))
@@ -191,6 +194,8 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
         "regressors": regressors.as_dict(),
         "reference_trim_state": trim_state,
         "partial_sweep": partial,
+        "extension_stage": (f"included: {n_ext} anchors with their extension rows" if extension
+                            else "excluded (base stage only)"),
         "term_selection": ("all anchors" if not selection_anchors else
                            f"~{selection_anchors} whole anchors evenly spread over every chain "
                            "(incl. the reference); selected terms refitted on all rows"),
@@ -255,6 +260,9 @@ def main() -> None:
     parser.add_argument("--longitudinal-model", choices=("stepwise", "polynomial"), default="stepwise",
                         help="CX, CZ, Cm as stability derivatives, stepwise from Malz et al.'s "
                              "baseline (default), or selected polynomials")
+    parser.add_argument("--no-extension", action="store_true",
+                        help="fit the base perturbation stage alone, without "
+                             "perturbations_extension.csv (e.g. while the extension runs)")
     parser.add_argument("--trim-share", type=float, default=0.2,
                         help="share of each anchor's weight its trim row carries in the final "
                              "least-squares fit of the polynomials (0 = unweighted); a share, so "
@@ -265,7 +273,7 @@ def main() -> None:
     coeffs, report = identify(args.kite, args.fidelity, args.sweep, args.reference_anchor,
                               args.min_improvement, args.verbose, args.note,
                               args.selection_anchors, args.lateral_model, args.trim_share,
-                              args.longitudinal_model)
+                              args.longitudinal_model, not args.no_extension)
     fidelity = coeffs["provenance"]["fidelity"]
     out = args.out or (ROOT / "results" / args.kite / "identification" / fidelity / "rom_6dof"
                        / "kite_6dof_coeffs.json")

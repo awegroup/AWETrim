@@ -8,8 +8,11 @@ deformed wireframe kite), no flight data.
 
 * Built by `examples/3_rom_identification/identify_6dof_coefficients.py` into
   `results/<kite>/identification/<fidelity>/rom_6dof/kite_6dof_coeffs.json`;
-  the LEI-V3 file ships as `data/LEI-V3-KITE/kite_6dof_coeffs.json`, built on
-  the complete perturbation stage (not yet in the repository).
+  the LEI-V3 file ships as `data/LEI-V3-KITE/kite_6dof_coeffs.json`: built on
+  the complete base perturbation stage (421 anchors, `--no-extension`; the
+  extension stage enters a later file), its rigid body re-massed to
+  `system.yaml` (8.4 kg KCU, `remass_6dof_coefficients.py`), the masses of the
+  point-mass ROM and the optimisation.
 * Code: `awetrim.identification.rigid_body_coefficients` (`evaluate` is the
   reference interpolator, `load_coefficient_file` the checked reader).
 * Data: `run_identification_sweep.py --perturbations` (frozen-shape
@@ -89,7 +92,10 @@ with it. A consumer that reads the file with the opposite sign fails it.
 
 From the reference anchor's node cloud with the masses as solved, i.e. the
 sweep's own system file (`system_flown_2019.yaml` for the LEI-V3: its KCU),
-the same configuration the shapes and coefficients come from.
+the same configuration the shapes and coefficients come from. A mass variant
+keeps the tables and swaps this block (`remass_6dof_coefficients.py`,
+`provenance.rigid_body_variant`); the shipped LEI-V3 file carries
+`system.yaml`'s masses (8.4 kg KCU: 19.2 kg, CoM 5.2 m above the bridle point).
 
 | key | meaning |
 |---|---|
