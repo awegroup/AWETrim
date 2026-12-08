@@ -1063,24 +1063,71 @@ def selection_anchors(samples, n_anchors: int, keep: Iterable[str] = ()) -> list
     return sorted(chosen)
 
 
+def trim_rows(samples) -> np.ndarray:
+    """True for the anchors' own trims: every perturbation input zero (all
+    False without the perturbation columns)."""
+    if not all(c in samples for c in PERTURBATION_COLUMNS):
+        return np.zeros(len(samples), dtype=bool)
+    return (samples[list(PERTURBATION_COLUMNS)] == 0).all(axis=1).to_numpy()
+
+
+def trim_weights(samples, trim_share: float) -> np.ndarray:
+    """Per-row least-squares weights: each anchor's trim row carries
+    ``trim_share`` of its anchor's total weight, every other row 1. A share,
+    not a factor, so it holds as perturbation stages add rows (0.2 with 78
+    rows per anchor is ~19x; with 246 rows ~61x). The trim is the point the
+    kite flies; unweighted, it is one row of the anchor's cloud and the fit
+    leaves an offset there of the size of its CV error."""
+    w = np.ones(len(samples))
+    if trim_share <= 0:
+        return w
+    if not 0 < trim_share < 1:
+        raise ValueError("trim_share must be in [0, 1)")
+    trim = trim_rows(samples)
+    n = samples.groupby("anchor").anchor.transform("size").to_numpy()
+    n_trim = pd_count(samples.anchor.to_numpy(), trim)
+    others = np.maximum(n - n_trim, 1)
+    per_trim = trim_share / (1.0 - trim_share) * others / np.maximum(n_trim, 1)
+    w[trim] = per_trim[trim]
+    return w
+
+
+def pd_count(groups: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Per row: how many rows of its group have ``mask``."""
+    keys, inverse = np.unique(groups, return_inverse=True)
+    counts = np.bincount(inverse, weights=mask.astype(float), minlength=len(keys))
+    return counts[inverse]
+
+
 def refit_terms(fit: ap.PolynomialFit, samples, target: str, regressors: Regressors, *,
-                cv_folds: int = 5, cv_seed: int = 0) -> ap.PolynomialFit:
+                cv_folds: int = 5, cv_seed: int = 0, trim_share: float = 0.0) -> ap.PolynomialFit:
     """The terms ``fit`` selected, refitted by least squares on ``samples``
     (all rows), with the same mirror treatment of lateral coefficients as
-    :func:`select_terms`; CV RMSE recomputed on all rows, folds by anchor."""
+    :func:`select_terms`; CV RMSE recomputed on all rows, folds by anchor.
+    ``trim_share`` > 0: the trims weighted by :func:`trim_weights` (fit and CV
+    training; the RMSEs stay unweighted, ``rmse_trims`` reports the trims)."""
     data = sample_data(samples, regressors)
     y = samples[target].to_numpy(dtype=float)
     groups = samples.anchor.to_numpy()
+    w = trim_weights(samples, trim_share) if trim_share > 0 else None
+    trim = trim_rows(samples)
     if target in LATERAL:
         mirror = {k: (-v if k in ODD_INPUTS else v) for k, v in data.items()}
         data = {k: np.concatenate([data[k], mirror[k]]) for k in data}
         y = np.concatenate([y, -y])
         groups = np.concatenate([groups, groups])
+        w = None if w is None else np.concatenate([w, w])
     terms = [pm for pm, _ in fit.terms]
     out = ap.fit_terms(data, y, terms, target=target, regressors=fit.regressors,
-                       abs_basis=fit.abs_basis)
+                       abs_basis=fit.abs_basis, weights=w)
     out.cv_rmse = ap._cv_rmse(data, y, terms, abs_basis=fit.abs_basis, folds=cv_folds,
-                              seed=cv_seed, groups=groups)
+                              seed=cv_seed, groups=groups, weights=w)
+    if trim.any():
+        y_hat = out.predict({k: v[: len(samples)] for k, v in data.items()})
+        res = samples[target].to_numpy(dtype=float) - y_hat
+        out.metrics["rmse_trims"] = float(np.sqrt(np.mean(res[trim] ** 2)))
+        out.metrics["bias_trims"] = float(np.mean(res[trim]))
+    out.metrics["trim_share"] = float(trim_share)
     out.selection_path = list(fit.selection_path)
     if target in LATERAL:
         out.intercept = 0.0
@@ -1091,25 +1138,32 @@ def refit_terms(fit: ap.PolynomialFit, samples, target: str, regressors: Regress
 
 def fit_all(samples, regressors: Regressors, *, verbose: bool = False,
             selection_anchors_n: int | None = None, keep_anchors: Iterable[str] = (),
-            names: Iterable[str] = COEFF_NAMES, **kwargs) -> dict:
+            names: Iterable[str] = COEFF_NAMES, trim_share: float = 0.0, **kwargs) -> dict:
     """:func:`select_terms` of all six coefficients.
 
     With ``selection_anchors_n``, the terms are selected on a subset of whole
     anchors (:func:`selection_anchors`, evenly spread over every chain) and
     then refitted on ALL rows (:func:`refit_terms`): the selection's cost
-    grows faster than the data, the final least-squares fit does not."""
+    grows faster than the data, the final least-squares fit does not.
+
+    ``trim_share`` > 0: the final fit weights the anchors' trims
+    (:func:`trim_weights`); the term selection itself stays unweighted."""
     names = tuple(names)
+    cv = {k: kwargs[k] for k in ("cv_folds", "cv_seed") if k in kwargs}
     if selection_anchors_n is None:
-        return {name: select_terms(samples, name, regressors, verbose=verbose, **kwargs)
+        fits = {name: select_terms(samples, name, regressors, verbose=verbose, **kwargs)
                 for name in names}
+        if trim_share > 0:
+            fits = {name: refit_terms(fit, samples, name, regressors, trim_share=trim_share, **cv)
+                    for name, fit in fits.items()}
+        return fits
     subset = selection_anchors(samples, selection_anchors_n, keep=keep_anchors)
     sub = samples[samples.anchor.isin(subset)].reset_index(drop=True)
     if verbose:
         print(f"term selection on {len(subset)} of {samples.anchor.nunique()} anchors "
               f"({len(sub)} rows), refit on all {len(samples)} rows", flush=True)
-    cv = {k: kwargs[k] for k in ("cv_folds", "cv_seed") if k in kwargs}
     return {name: refit_terms(select_terms(sub, name, regressors, verbose=verbose, **kwargs),
-                              samples, name, regressors, **cv)
+                              samples, name, regressors, trim_share=trim_share, **cv)
             for name in names}
 
 
@@ -1241,6 +1295,188 @@ def lateral_derivative_tables(model: LateralDerivatives, axes: Mapping) -> tuple
         rates[f"{name}_p"] = model.predict(name, R["alpha"], 0.0, R["u_p"], 0.0, p_hat=1.0)
         rates[f"{name}_q"] = np.zeros(gr[0].shape)
         rates[f"{name}_r"] = model.predict(name, R["alpha"], 0.0, R["u_p"], 0.0, r_hat=1.0)
+    return static, rates
+
+
+# ─────────────────────────────────────── longitudinal stability derivatives
+LONGITUDINAL = ("CX", "CZ", "Cm")
+#: Inputs of the derivative (Malz-style) longitudinal model, all even under the
+#: mirror (beta, u_s, p, r -> minus): the trim value ("1"), alpha - alpha0 and
+#: its square, hinges max(alpha_wing - hinge, 0) in the WING's angle of attack
+#: (depower rotates the wing inside the body; the stall stays at a wing angle;
+#: with several hinges the alpha curve is piecewise, as an aircraft's alpha
+#: tables), the pitch rate and the even products of the lateral inputs. Rates
+#: enter linearly and never with beta (the rate tables' format).
+LONGITUDINAL_DERIVATIVE_INPUTS = ("1", "a", "a2", "q_hat", "beta2", "u_s2", "u_s4",
+                                  "beta_u_s", "r_hat_u_s", "p_hat_u_s")
+#: Hard steering deforms the wing (the steering-tape twist): its longitudinal
+#: effect is not quadratic in u_s and depends on depower and alpha.
+LONGITUDINAL_STEERING_SCHEDULES = ("1", "u_p", "u_p2", "alpha", "alpha2")
+#: Schedules of the hinge terms (and alpha^2).
+LONGITUDINAL_HINGE_SCHEDULES = ("1", "u_p", "u_p2")
+#: The trim value and the alpha slope move strongly and not linearly with the
+#: depower (the pitch stiffness about the bridle point goes from ~-1.3 to
+#: ~-6.2 /rad over the tape range): cubic in u_p and linear in v_a.
+LONGITUDINAL_RICH_SCHEDULES = ("1", "u_p", "u_p2", "u_p3", "v_a")
+LONGITUDINAL_SCHEDULES = ("1", "u_p", "alpha")
+_LONGITUDINAL_RATE_INPUTS = ("q_hat", "r_hat_u_s", "p_hat_u_s")
+
+
+@dataclasses.dataclass
+class LongitudinalDerivatives:
+    """CX, CZ, Cm as stability derivatives (Malz et al. 2019 style, as
+    :class:`LateralDerivatives`): ``C = sum_k c_k x_k s_k`` over
+    ``LONGITUDINAL_DERIVATIVE_INPUTS`` and their schedules. The trim value
+    and the alpha slope use ``LONGITUDINAL_RICH_SCHEDULES``, the alpha^2 and
+    hinge terms ``LONGITUDINAL_HINGE_SCHEDULES``, the rest ``1, u_p - u_p0,
+    alpha - alpha0``. alpha, u_p and v_a are held at the fitted rows' range
+    and the rate terms' alpha at the rate rows' range: nothing is
+    extrapolated."""
+
+    coefficients: dict
+    u_p0: float
+    alpha0: float
+    v_a0: float
+    alpha_hold: tuple
+    rate_alpha_hold: tuple
+    u_p_hold: tuple
+    v_a_hold: tuple
+    wing_offset_u_p: tuple
+    wing_offset: tuple
+    hinges: tuple
+
+    def terms(self) -> list[tuple[str, str]]:
+        inputs = list(LONGITUDINAL_DERIVATIVE_INPUTS[:3]) + [f"h{k + 1}" for k in range(len(self.hinges))] \
+            + list(LONGITUDINAL_DERIVATIVE_INPUTS[3:])
+        out = []
+        for i in inputs:
+            if i in ("1", "a"):
+                schedules = LONGITUDINAL_RICH_SCHEDULES
+            elif i == "a2" or i.startswith("h"):
+                schedules = LONGITUDINAL_HINGE_SCHEDULES
+            elif i in ("u_s2", "u_s4"):
+                schedules = LONGITUDINAL_STEERING_SCHEDULES
+            else:
+                schedules = LONGITUDINAL_SCHEDULES
+            out += [(i, s) for s in schedules]
+        return out
+
+    def design(self, alpha, beta, u_p, u_s, v_a, p_hat=0.0, q_hat=0.0, r_hat=0.0) -> np.ndarray:
+        alpha, beta, u_p, u_s, v_a, p_hat, q_hat, r_hat = np.broadcast_arrays(
+            *(np.asarray(v, dtype=float) for v in (alpha, beta, u_p, u_s, v_a, p_hat, q_hat, r_hat)))
+        held = np.clip(alpha, *self.alpha_hold)
+        up = np.clip(u_p, *self.u_p_hold)
+        a = held - self.alpha0
+        a_rate = np.clip(alpha, *self.rate_alpha_hold) - self.alpha0
+        a_wing = held - np.interp(up, self.wing_offset_u_p, self.wing_offset)
+        u = up - self.u_p0
+        sched = {"1": np.ones_like(a), "u_p": u, "u_p2": u**2, "u_p3": u**3,
+                 "v_a": np.clip(v_a, *self.v_a_hold) - self.v_a0, "alpha": a, "alpha2": a**2}
+        sched_rate = dict(sched, alpha=a_rate)
+        x = {"1": np.ones_like(a), "a": a, "a2": a**2,
+             **{f"h{k + 1}": np.maximum(a_wing - h, 0.0) for k, h in enumerate(self.hinges)},
+             "q_hat": q_hat, "beta2": beta**2, "u_s2": u_s**2, "u_s4": u_s**4, "beta_u_s": beta * u_s,
+             "r_hat_u_s": r_hat * u_s, "p_hat_u_s": p_hat * u_s}
+        cols = [x[i] * (sched_rate if i in _LONGITUDINAL_RATE_INPUTS else sched)[s]
+                for i, s in self.terms()]
+        return np.stack([c.ravel() for c in cols], axis=1)
+
+    def predict(self, name, alpha, beta, u_p, u_s, v_a, p_hat=0.0, q_hat=0.0, r_hat=0.0) -> np.ndarray:
+        shape = np.broadcast(*(np.asarray(v) for v in (alpha, beta, u_p, u_s, v_a, p_hat, q_hat,
+                                                       r_hat))).shape
+        return (self.design(alpha, beta, u_p, u_s, v_a, p_hat, q_hat, r_hat)
+                @ np.asarray(self.coefficients[name])).reshape(shape)
+
+    def as_dict(self) -> dict:
+        return {"model": "stability derivatives (Malz et al. 2019 style)",
+                "terms": [f"{i}*{s}" for i, s in self.terms()],
+                "u_p0": self.u_p0, "alpha0": self.alpha0, "v_a0": self.v_a0,
+                "alpha_hold": list(self.alpha_hold), "rate_alpha_hold": list(self.rate_alpha_hold),
+                "u_p_hold": list(self.u_p_hold), "v_a_hold": list(self.v_a_hold),
+                "hinges_wing_alpha_deg": [float(np.rad2deg(h)) for h in self.hinges],
+                "coefficients": {k: np.asarray(v).tolist() for k, v in self.coefficients.items()}}
+
+
+def fit_longitudinal_derivatives(samples, *, u_p0: float, alpha0: float, v_a0: float,
+                                 wing_alpha: Mapping, trim_weight: float = 20.0,
+                                 hinge_sets_deg=((8.0, 14.0), (6.0, 10.0, 14.0, 20.0),
+                                                 (4.0, 8.0, 12.0, 16.0, 20.0),
+                                                 (2.0, 5.0, 8.0, 11.0, 14.0, 18.0, 22.0)),
+                                 cv_folds: int = 5,
+                                 cv_seed: int = 0) -> tuple[LongitudinalDerivatives, dict]:
+    """:class:`LongitudinalDerivatives` by weighted least squares on all rows
+    (the trims weighted ``trim_weight``, as the lateral model). The hinge set
+    (wing alpha [deg]) is the candidate with the lowest cross-validation
+    error, folds by anchor, summed over CX, CZ, Cm relative to their spread."""
+    rows = samples.reset_index(drop=True)
+    trim = trim_rows(rows)
+    w = np.where(trim, trim_weight, 1.0)
+    groups = rows.anchor.to_numpy()
+    folds = ap._fold_indices(len(rows), cv_folds, cv_seed, groups)
+    inputs = {k: rows[k].to_numpy(dtype=float)
+              for k in ("alpha", "beta", "u_p", "u_s", "v_a", "p_hat", "q_hat", "r_hat")}
+    ys = {n: rows[n].to_numpy(dtype=float) for n in LONGITUDINAL}
+
+    def model_with(hinges_deg, coefficients=None):
+        return LongitudinalDerivatives(
+            coefficients=coefficients or {}, u_p0=float(u_p0), alpha0=float(alpha0), v_a0=float(v_a0),
+            alpha_hold=(float(rows.alpha.min()), float(rows.alpha.max())),
+            rate_alpha_hold=rate_alpha_range(rows),
+            u_p_hold=(float(rows.u_p.min()), float(rows.u_p.max())),
+            v_a_hold=(float(rows.v_a.min()), float(rows.v_a.max())),
+            wing_offset_u_p=tuple(float(v) for v in wing_alpha["u_p"]),
+            wing_offset=tuple(float(v) for v in wing_alpha["offset"]),
+            hinges=tuple(float(np.deg2rad(h)) for h in hinges_deg))
+
+    scan = {}
+    key = lambda hs: ",".join(f"{h:g}" for h in hs)
+    for h_deg in hinge_sets_deg:
+        X = model_with(h_deg).design(**inputs)
+        score, per = 0.0, {}
+        for n in LONGITUDINAL:
+            errs = []
+            for test in folds:
+                train = np.setdiff1d(np.arange(len(rows)), test)
+                c = ap._solve_weighted(X[train], ys[n][train], w[train])
+                errs.append(np.sqrt(np.mean((ys[n][test] - X[test] @ c) ** 2)))
+            per[n] = float(np.mean(errs))
+            score += per[n] / float(np.std(ys[n]))
+        scan[key(h_deg)] = {"score": score, **per}
+    best = min(hinge_sets_deg, key=lambda h: scan[key(h)]["score"])
+    model = model_with(best)
+    X = model.design(**inputs)
+    report = {"rows": int(len(rows)), "trim_rows": int(trim.sum()), "trim_weight": trim_weight,
+              "hinge_scan": scan, "hinges_deg": [float(h) for h in best]}
+    for n in LONGITUDINAL:
+        model.coefficients[n] = ap._solve_weighted(X, ys[n], w)
+        res = ys[n] - X @ model.coefficients[n]
+        report[n] = {"rmse": float(np.sqrt(np.mean(res**2))), "y_std": float(np.std(ys[n])),
+                     "cv_rmse": scan[key(best)][n],
+                     "rmse_trims": float(np.sqrt(np.mean(res[trim]**2))) if trim.any() else None,
+                     "bias_trims": float(np.mean(res[trim])) if trim.any() else None}
+    return model, report
+
+
+def longitudinal_derivative_tables(model: LongitudinalDerivatives, axes: Mapping,
+                                   support: InputSupport | None = None) -> tuple[dict, dict]:
+    """``(static, rates)``: CX, CZ, Cm of ``model`` on the ``STATIC_AXES``
+    grid (u_s and v_a held to the anchors' support, as the polynomial tables)
+    and their p / q / r derivatives on the ``RATE_AXES`` grid."""
+    g = np.meshgrid(*(np.asarray(axes[k], dtype=float) for k in STATIC_AXES), indexing="ij")
+    G = dict(zip(STATIC_AXES, g))
+    u_s, v_a = (support.clamp(G["u_p"], G["u_s"], G["v_a"]) if support is not None
+                else (G["u_s"], G["v_a"]))
+    static = {n: model.predict(n, G["alpha"], G["beta"], G["u_p"], u_s, v_a) for n in LONGITUDINAL}
+    gr = np.meshgrid(*(np.asarray(axes[k], dtype=float) for k in RATE_AXES), indexing="ij")
+    R = dict(zip(RATE_AXES, gr))
+    u_s, v_a = (support.clamp(R["u_p"], R["u_s"], R["v_a"]) if support is not None
+                else (R["u_s"], R["v_a"]))
+    rates = {}
+    for n in LONGITUDINAL:
+        zero = model.predict(n, R["alpha"], 0.0, R["u_p"], u_s, v_a)
+        for r in RATE_NAMES:
+            unit = {f"{r}_hat": 1.0}
+            rates[f"{n}_{r}"] = model.predict(n, R["alpha"], 0.0, R["u_p"], u_s, v_a, **unit) - zero
     return static, rates
 
 

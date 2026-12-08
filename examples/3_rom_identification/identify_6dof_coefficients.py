@@ -78,7 +78,8 @@ def n_ribs(kite_dir: Path, spec: dict) -> int:
 def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str | None,
              min_improvement: float, verbose: bool, note: str = "",
              selection_anchors: int | None = 120,
-             lateral_model: str = "derivatives") -> tuple[dict, dict]:
+             lateral_model: str = "derivatives", trim_share: float = 0.2,
+             longitudinal_model: str = "derivatives") -> tuple[dict, dict]:
     kite_dir = ROOT / "data" / kite
     yaml_file = kite_dir / "identification.yaml"
     fidelity, spec = ds.identification_settings(yaml_file, "sweep", fidelity)
@@ -134,11 +135,17 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
     regressors = rb.Regressors(u_p0=trim_state["u_p"], v_a0=float(np.median(samples.v_a)))
     started = time.perf_counter()
     n_sel = selection_anchors if selection_anchors else None
-    names = (rb.COEFF_NAMES if lateral_model == "polynomial"
-             else tuple(n for n in rb.COEFF_NAMES if n not in rb.LATERAL))
+    names = tuple(n for n in rb.COEFF_NAMES
+                  if (n in rb.LATERAL and lateral_model == "polynomial")
+                  or (n in rb.LONGITUDINAL and longitudinal_model == "polynomial"))
     fits = rb.fit_all(samples, regressors, verbose=verbose,
                       min_relative_improvement=min_improvement,
-                      selection_anchors_n=n_sel, keep_anchors=[reference], names=names)
+                      selection_anchors_n=n_sel, keep_anchors=[reference], names=names,
+                      trim_share=trim_share)
+    for name, fit in fits.items():
+        if "rmse_trims" in fit.metrics:
+            print(f"{name}: trims RMSE {fit.metrics['rmse_trims']:.4g}, bias {fit.metrics['bias_trims']:+.4g} "
+                  f"(trim share {trim_share:g}), CV RMSE {fit.cv_rmse:.4g}", flush=True)
     if n_sel is not None:
         print(f"terms selected on {min(n_sel, samples.anchor.nunique())}-anchor subset "
               f"(whole anchors, every chain), refitted on all rows", flush=True)
@@ -165,6 +172,22 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
         print("lateral derivatives: " + ", ".join(
             f"{n} RMSE {lateral_report[n]['rmse']:.4g} (trims {lateral_report[n]['rmse_trims']:.3g})"
             for n in rb.LATERAL), flush=True)
+    wing_alpha = rb.wing_alpha_block(samples, trims)
+    longitudinal = None
+    if longitudinal_model == "derivatives":
+        # CX, CZ, Cm as stability derivatives too: the polynomial, selected
+        # over every row (half of them the alpha sweep, a quarter past the
+        # stall), missed the trims by up to ~20 % in drag at high depower
+        longitudinal, longitudinal_report = rb.fit_longitudinal_derivatives(
+            samples, u_p0=trim_state["u_p"], alpha0=trim_state["alpha"],
+            v_a0=float(np.median(samples.v_a)), wing_alpha=wing_alpha)
+        lon_static, lon_rates = rb.longitudinal_derivative_tables(longitudinal, axes, support)
+        static.update(lon_static)
+        rates.update(rb.hold_rate_alpha(lon_rates, axes, rate_alpha))
+        print(f"longitudinal derivatives (hinges {longitudinal_report['hinges_deg']} deg wing alpha): "
+              + ", ".join(f"{n} RMSE {longitudinal_report[n]['rmse']:.4g} CV {longitudinal_report[n]['cv_rmse']:.4g} "
+                          f"(trims {longitudinal_report[n]['rmse_trims']:.3g}, bias {longitudinal_report[n]['bias_trims']:+.2g})"
+                          for n in rb.LONGITUDINAL), flush=True)
     provenance = {
         "awetrim_commit": git_commit(),
         "sweep_config_sha256": rb.config_hash(spec),
@@ -180,6 +203,12 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
                            "(incl. the reference); selected terms refitted on all rows"),
         "lateral_model": ({**lateral.as_dict(), "fit": lateral_report} if lateral is not None
                           else "polynomial (as the longitudinal coefficients)"),
+        "longitudinal_model": ({**longitudinal.as_dict(), "fit": longitudinal_report}
+                               if longitudinal is not None
+                               else "polynomial (selected terms, see fits)"),
+        "trim_share": trim_share,
+        "trim_fit": {n: {"rmse_trims": f.metrics.get("rmse_trims"), "bias_trims": f.metrics.get("bias_trims")}
+                     for n, f in fits.items()},
         "rate_alpha_hold_deg": [float(np.rad2deg(a)) for a in rate_alpha],
         "input_support": support.as_dict(),
         "anchors_included": included,
@@ -202,7 +231,7 @@ def identify(kite: str, fidelity: str | None, sweep: Path | None, reference: str
         coverage_report=cover,
     )
     # the wing's own angle of attack (the ROM's, its stall angle) from the tables' alpha
-    coeffs["reference"]["wing_alpha"] = rb.wing_alpha_block(samples, trims)
+    coeffs["reference"]["wing_alpha"] = wing_alpha
     report = {
         "coverage": cover,
         "fits": coeffs["fits"],
@@ -234,12 +263,21 @@ def main() -> None:
                         default="derivatives",
                         help="CY, Cl, Cn as stability derivatives (Malz-style, default) or "
                              "selected polynomials like CX, CZ, Cm")
+    parser.add_argument("--longitudinal-model", choices=("derivatives", "polynomial"),
+                        default="derivatives",
+                        help="CX, CZ, Cm as stability derivatives (Malz-style, default) or "
+                             "selected polynomials")
+    parser.add_argument("--trim-share", type=float, default=0.2,
+                        help="share of each anchor's weight its trim row carries in the final "
+                             "least-squares fit of the polynomials (0 = unweighted); a share, so "
+                             "it holds as perturbation stages add rows")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     coeffs, report = identify(args.kite, args.fidelity, args.sweep, args.reference_anchor,
                               args.min_improvement, args.verbose, args.note,
-                              args.selection_anchors, args.lateral_model)
+                              args.selection_anchors, args.lateral_model, args.trim_share,
+                              args.longitudinal_model)
     fidelity = coeffs["provenance"]["fidelity"]
     out = args.out or (ROOT / "results" / args.kite / "identification" / fidelity / "rom_6dof"
                        / "kite_6dof_coeffs.json")

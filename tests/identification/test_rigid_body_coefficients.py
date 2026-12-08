@@ -582,3 +582,90 @@ def test_validity_is_the_converged_coverage_clipped_to_the_tables():
     assert box["alpha"] == [samples.alpha.min(), samples.alpha.max()]
     clipped = rb.validity_box(samples, {"v_a": np.array([20.5, 22.0]), "alpha": np.array([-1.0, 1.0])})
     assert clipped["v_a"] == [20.5, 22.0] and clipped["alpha"] == box["alpha"]
+
+
+def _with_perturbation_columns(samples):
+    """The fit samples with the sweep's perturbation inputs (trim: all zero)."""
+    out = samples.copy()
+    out["d_alpha_deg"] = np.round(np.rad2deg(out.alpha) - 6.0)
+    out["d_beta_deg"] = np.rad2deg(out.beta)
+    out["d_p_hat"], out["d_q_hat"], out["d_r_hat"] = out.p_hat, out.q_hat, out.r_hat
+    return out
+
+
+def test_trim_weights_give_each_anchors_trim_its_share():
+    samples = _with_perturbation_columns(_samples(n_anchors=3))
+    w = rb.trim_weights(samples, 0.2)
+    trim = rb.trim_rows(samples)
+    assert trim.sum() == 3  # one trim per anchor
+    for _, idx in samples.groupby("anchor").groups.items():
+        rows = samples.index.get_indexer(idx)
+        assert w[rows][trim[rows]].sum() / w[rows].sum() == pytest.approx(0.2)
+    np.testing.assert_array_equal(rb.trim_weights(samples, 0.0), 1.0)
+    with pytest.raises(ValueError):
+        rb.trim_weights(samples, 1.0)
+
+
+def test_trim_share_moves_the_structural_fit_error_off_the_trims():
+    # Cm curved in alpha, fitted with a straight line: the unweighted fit
+    # misses the trims (alpha 6 deg, inside the cloud); the larger the trim
+    # share, the closer the fit passes the trims
+    samples = _with_perturbation_columns(_samples(n_anchors=6))
+    samples["Cm"] = 0.3 - 2.5 * samples.alpha + 6.0 * (samples.alpha - np.deg2rad(6.0)) ** 2 * 10
+    regressors = rb.Regressors(u_p0=1.5, v_a0=22.0, knots_deg=(10.0,))
+    selected = ap.fit_terms(rb.sample_data(samples, regressors), samples.Cm.to_numpy(),
+                            [{"alpha": 1}], target="Cm", regressors=tuple(regressors.names))
+    bias = {share: rb.refit_terms(selected, samples, "Cm", regressors, cv_folds=3,
+                                  trim_share=share).metrics["bias_trims"]
+            for share in (0.0, 0.2, 0.5, 0.9)}
+    assert abs(bias[0.9]) < abs(bias[0.5]) < abs(bias[0.2]) < abs(bias[0.0])
+    assert abs(bias[0.9]) < 0.2 * abs(bias[0.0])
+    weighted = rb.refit_terms(selected, samples, "Cm", regressors, cv_folds=3, trim_share=0.5)
+    assert weighted.metrics["trim_share"] == 0.5 and np.isfinite(weighted.cv_rmse)
+
+
+def _longitudinal_fit(samples, **kw):
+    wing = {"u_p": [1.0, 3.0], "offset": [0.0, 0.0]}
+    return rb.fit_longitudinal_derivatives(samples, u_p0=1.5, alpha0=np.deg2rad(6.0), v_a0=22.0,
+                                           wing_alpha=wing, cv_folds=3, **kw)
+
+
+def test_longitudinal_derivatives_recover_the_synthetic_kite():
+    samples = _with_perturbation_columns(_samples(n_anchors=6))
+    model, report = _longitudinal_fit(samples)
+    a = samples.alpha.to_numpy()
+    for name in rb.LONGITUDINAL:
+        assert report[name]["rmse"] < 2e-3, name
+        assert abs(report[name]["bias_trims"]) < 1e-3, name
+    # the pitch-rate derivative and the alpha slope of the synthetic Cm, at an
+    # anchor's own (u_p, v_a): the synthetic sweep moves them together, so the
+    # u_p and v_a schedules are only fixed jointly (the tables hold v_a to the
+    # anchors' support for the same reason)
+    zero = model.predict("Cm", np.deg2rad(6.0), 0.0, 1.55, 0.0, 21.0)
+    q = model.predict("Cm", np.deg2rad(6.0), 0.0, 1.55, 0.0, 21.0, q_hat=1.0) - zero
+    da = model.predict("Cm", np.deg2rad(7.0), 0.0, 1.55, 0.0, 21.0) - zero
+    assert q == pytest.approx(-8.0, rel=0.02)
+    assert da / np.deg2rad(1.0) == pytest.approx(-2.5, rel=0.05)  # piecewise in alpha
+    # even under the mirror by construction
+    args = (np.deg2rad(8.0), 0.1, 1.7, 0.05, 23.0)
+    np.testing.assert_allclose(model.predict("CX", *args, p_hat=0.03, r_hat=0.02),
+                               model.predict("CX", args[0], -0.1, 1.7, -0.05, 23.0, p_hat=-0.03, r_hat=-0.02))
+    assert tuple(report["hinges_deg"]) in {tuple(map(float, h)) for h in (
+        (8, 14), (6, 10, 14, 20), (4, 8, 12, 16, 20), (2, 5, 8, 11, 14, 18, 22))}
+    assert len(a) == report["rows"]
+
+
+def test_longitudinal_derivative_tables_hold_the_rate_derivatives():
+    samples = _with_perturbation_columns(_samples(n_anchors=6))
+    model, _ = _longitudinal_fit(samples)
+    axes = rb.grid_axes(samples)
+    static, rates = rb.longitudinal_derivative_tables(model, axes)
+    shape = tuple(len(axes[k]) for k in rb.STATIC_AXES)
+    assert all(static[n].shape == shape for n in rb.LONGITUDINAL)
+    assert set(rates) == {f"{n}_{r}" for n in rb.LONGITUDINAL for r in rb.RATE_NAMES}
+    i = int(np.argmin(np.abs(axes["alpha"] - np.deg2rad(6.0))))
+    j = int(np.argmin(np.abs(axes["u_p"] - 1.5)))
+    k = int(np.argmin(np.abs(axes["u_s"])))
+    assert rates["Cm_q"][i, j, k, 0] == pytest.approx(-8.0, rel=0.02)
+    assert rates["CZ_q"][i, j, k, 0] == pytest.approx(-2.0, rel=0.02)
+    np.testing.assert_allclose(rates["Cm_p"][:, :, k, :], 0.0, atol=1e-9)  # p only with u_s

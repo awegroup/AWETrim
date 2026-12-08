@@ -43,6 +43,27 @@
   (trim alpha only), drove a 6-DOF spin at low alpha. With the derivatives, the 6-DOF
   steady-turn gain matches the ROM's (0.29-0.31 vs 0.28-0.33) and the kite settles after
   hard steering. `provenance.lateral_model` holds the model and its fit.
+- Longitudinal coefficients as stability derivatives too (`--longitudinal-model
+  derivatives`, the default; `fit_longitudinal_derivatives`, `LongitudinalDerivatives`,
+  `longitudinal_derivative_tables`). CX, CZ and Cm get a trim value and an alpha slope
+  (cubic in u_p, linear in v_a), alpha^2, hinges in the wing's angle of attack (the
+  stall stays at a wing angle while depower rotates the wing in the body; the hinge
+  set is chosen by cross-validation, folds by anchor), q_hat, beta^2, u_s^2 and u_s^4
+  (scheduled on u_p and alpha), beta u_s, r_hat u_s and p_hat u_s: all even under the
+  mirror, rates linear. Weighted least squares on all rows, trims 20x, as the lateral
+  model. Against the selected polynomial (`--longitudinal-model polynomial`): CV RMSE
+  CX / CZ / Cm 0.0162 / 0.0513 / 0.0702 vs 0.0170 / 0.0496 / 0.0736; the alpha slopes at
+  the trims about twice as close to the sweep's; the drag at the depowered trims
+  (u_p 2.2-2.6, the reel-in) about -8 % instead of -11 to -19 %. The polynomial, selected
+  over every row (the alpha sweep to +25 deg is half of them), missed those trims. Not
+  solved: the powered hard-steered trims (u_p 1.4-2.1, u_s >= 0.2), drag +18 to +28 %;
+  the sweep's loads there curve in r_hat (stalling sections in the turn), which the
+  file's linear rate tables cannot hold. `provenance.longitudinal_model` holds the
+  model, its fit and the hinge scan.
+- `--trim-share` (`fit_all(trim_share=...)`, `refit_terms`, `trim_weights`): with a
+  polynomial model, the final least-squares fit weights each anchor's trim row to that
+  share of the anchor's weight (default 0.2, ~19x with 78 rows; a share, so it holds as
+  stages add rows). `aero_polynomial.fit_terms` and its CV take optional weights.
 - Mass variants (`examples/3_rom_identification/remass_6dof_coefficients.py`,
   `remass_cloud`). The aerodynamic tables are kept, and the rigid body comes from
   another system file, e.g. system.yaml's 8.4 kg KCU: 19.2 kg, CoM 5.2 m above the

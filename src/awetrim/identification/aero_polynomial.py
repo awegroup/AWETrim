@@ -207,6 +207,14 @@ def _solve_scaled(A: np.ndarray, y: np.ndarray) -> np.ndarray:
     return coeffs_scaled / scale
 
 
+def _solve_weighted(A: np.ndarray, y: np.ndarray, weights: np.ndarray | None) -> np.ndarray:
+    """:func:`_solve_scaled` of the rows scaled by sqrt(weights) (plain when None)."""
+    if weights is None:
+        return _solve_scaled(A, y)
+    w = np.sqrt(np.asarray(weights, dtype=float))
+    return _solve_scaled(A * w[:, None], y * w)
+
+
 def _metrics(y: np.ndarray, y_hat: np.ndarray, n_params: int) -> dict[str, float]:
     """RMSE, R^2 and BIC for a fit with ``n_params`` free parameters."""
     resid = y - y_hat
@@ -270,13 +278,15 @@ def fit_terms(
     target: str,
     regressors: Sequence[str] = DEFAULT_REGRESSORS,
     abs_basis: bool | None = None,
+    weights: np.ndarray | None = None,
 ) -> PolynomialFit:
-    """Fit a fixed set of terms (plus intercept) by least squares."""
+    """Fit a fixed set of terms (plus intercept) by least squares, weighted
+    by ``weights`` (one per sample) if given; the metrics stay unweighted."""
     if abs_basis is None:
         abs_basis = TARGET_ABS_BASIS.get(target, False)
     y = np.asarray(y, dtype=float)
     A = design_matrix(data, terms, include_intercept=True, abs_basis=abs_basis)
-    coeffs = _solve_scaled(A, y)
+    coeffs = _solve_weighted(A, y, weights)
     intercept = float(coeffs[0])
     fitted_terms = [
         (_normalise_term(pm), float(c)) for pm, c in zip(terms, coeffs[1:])
@@ -319,8 +329,10 @@ def _cv_rmse(
     folds: int,
     seed: int = 0,
     groups: np.ndarray | None = None,
+    weights: np.ndarray | None = None,
 ) -> float:
-    """K-fold cross-validation RMSE for a fixed term set (grouped if asked)."""
+    """K-fold cross-validation RMSE for a fixed term set (grouped if asked;
+    trained with ``weights`` if given, scored unweighted)."""
     n = len(y)
     n_units = n if groups is None else len(np.unique(groups))
     if folds < 2 or n_units < folds:
@@ -332,7 +344,8 @@ def _cv_rmse(
         train = {var: np.asarray(data[var])[train_idx] for var in data}
         test = {var: np.asarray(data[var])[test_idx] for var in data}
         A_tr = design_matrix(train, terms, include_intercept=True, abs_basis=abs_basis)
-        coeffs = _solve_scaled(A_tr, y[train_idx])
+        coeffs = _solve_weighted(A_tr, y[train_idx],
+                                 None if weights is None else np.asarray(weights)[train_idx])
         A_te = design_matrix(test, terms, include_intercept=True, abs_basis=abs_basis)
         resid = y[test_idx] - A_te @ coeffs
         errors.append(float(np.sqrt(np.mean(resid**2))))
