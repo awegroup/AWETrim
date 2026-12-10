@@ -1243,6 +1243,15 @@ def _size_seed(config, curvature_limit, margins=SIZE_MARGINS):
                 )
                 trial["reelout"]["path_parameters"] = fitted
                 phase, steering, reason = _march_own_roll_gain(trial, system_model)
+        if reason is None and curvature_limit:
+            # The refitted spline can exceed the curvature guard that is only
+            # checked after sizing; a larger margin may hold it, so try it.
+            curvature = path_curvature_metrics(trial["reelout"]["path_parameters"])
+            if curvature["max_physical"] > float(curvature_limit):
+                reason = (
+                    f"path curvature {curvature['max_physical']:.4g} > "
+                    f"{float(curvature_limit):.4g} 1/m at s={curvature['s_at_max']:.3f}"
+                )
         if reason is None:
             print(f"[size] margin {margin:g} marches: max |u_s| {steering:.3f}")
             return trial, phase, system_model
