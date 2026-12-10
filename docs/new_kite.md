@@ -170,7 +170,7 @@ The depower targets in `identification.yaml` set the ROM's depower band, and the
 optimiser in Step 4 is held to that band. Choose them wide enough for both the
 reel-out and the reel-in. For the Hydra, the first band of 1.75-2.25 m limited the
 cycle power; extending it to 2.50 m (all states converged) raised the 6 m/s cycle
-from 2.07 to 2.30 kW. Since the bridle pitch is fitted as a straight line in the
+from 2.07 to 2.27 kW. Since the bridle pitch is fitted as a straight line in the
 depower, a wider band also shifts the fit at the band ends.
 
 **Step 4** (seed 1-2 min, full cycle about 15 min, power curve about 30 min):
