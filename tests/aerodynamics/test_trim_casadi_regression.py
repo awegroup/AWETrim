@@ -27,8 +27,11 @@ REFERENCE = Path(__file__).parent / "data" / "casadi_trim_aoa_false_reference.np
 #: The trim state, circulation, forces and Jacobians move at <= 2e-14 when the
 #: force law moves to VSM; the aerodynamic moment moves at ~1.4e-12 of its
 #: largest component, in the components that are zero by symmetry (VSM's
-#: operation order for the section moment, cancelling cross products).
-RTOL = 2e-12
+#: operation order for the section moment, cancelling cross products). On
+#: another platform (CI: Linux, Python 3.10) the same moment moves at ~2.2e-12,
+#: so the tolerance leaves about 5x margin; a model change moves these outputs
+#: at 1e-6 or more.
+RTOL = 1e-11
 
 
 @pytest.fixture(scope="module")
