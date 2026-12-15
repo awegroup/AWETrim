@@ -1,0 +1,951 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>The 6-DOF coefficient model: from Malz et al. (2019), term by term &#8212; title</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../_static/styles/theme.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+<link href="../_static/styles/bootstrap.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+
+  
+  <link href="../_static/vendor/fontawesome/6.5.2/css/all.min.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="../_static/vendor/fontawesome/6.5.2/webfonts/fa-solid-900.woff2" />
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../_static/vendor/fontawesome/6.5.2/webfonts/fa-brands-400.woff2" />
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../_static/vendor/fontawesome/6.5.2/webfonts/fa-regular-400.woff2" />
+
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/sphinx-book-theme.css?v=eba8b062" />
+    <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+  
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=dfe6caa3a7d634c4db9b" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=dfe6caa3a7d634c4db9b" />
+  <script src="../_static/vendor/fontawesome/6.5.2/js/all.min.js?digest=dfe6caa3a7d634c4db9b"></script>
+
+    <script src="../_static/documentation_options.js?v=051bfb12"></script>
+    <script src="../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../_static/copybutton.js?v=f281be69"></script>
+    <script src="../_static/scripts/sphinx-book-theme.js?v=887ef09a"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'identification/kite_6dof_model_structure';</script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="docsearch:language" content="en"/>
+  </head>
+  
+  
+  <body data-bs-spy="scroll" data-bs-target=".bd-toc-nav" data-offset="180" data-bs-root-margin="0px 0px -60%" data-default-mode="">
+
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+
+  
+  <input type="checkbox"
+          class="sidebar-toggle"
+          id="pst-primary-sidebar-checkbox"/>
+  <label class="overlay overlay-primary" for="pst-primary-sidebar-checkbox"></label>
+  
+  <input type="checkbox"
+          class="sidebar-toggle"
+          id="pst-secondary-sidebar-checkbox"/>
+  <label class="overlay overlay-secondary" for="pst-secondary-sidebar-checkbox"></label>
+  
+  <div class="search-button__wrapper">
+    <div class="search-button__overlay"></div>
+    <div class="search-button__search-container">
+<form class="bd-search d-flex align-items-center"
+      action="../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         id="search-input"
+         placeholder="Search..."
+         aria-label="Search..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form></div>
+  </div>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+        
+      
+      <div class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+    
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../index.html">
+  
+  
+  
+  
+  
+  
+    <p class="title logo__title">title</p>
+  
+</a></div>
+        <div class="sidebar-primary-item">
+
+ <script>
+ document.write(`
+   <button class="btn search-button-field search-button__button" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass"></i>
+    <span class="search-button__default-text">Search</span>
+    <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+   </button>
+ `);
+ </script></div>
+        <div class="sidebar-primary-item"><nav class="bd-links bd-docs-nav" aria-label="Main">
+    <div class="bd-toc-item navbar-nav active">
+        
+    </div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+  </div>
+  
+  <div id="rtd-footer-container"></div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+
+<div class="sbt-scroll-pixel-helper"></div>
+
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item"><button class="sidebar-toggle primary-toggle btn btn-sm" title="Toggle primary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+  <span class="fa-solid fa-bars"></span>
+</button></div>
+      
+    </div>
+  
+  
+    <div class="header-article-items__end">
+      
+        <div class="header-article-item">
+
+<div class="article-header-buttons">
+
+
+
+
+
+<div class="dropdown dropdown-download-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Download this page">
+    <i class="fas fa-download"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="../_sources/identification/kite_6dof_model_structure.md" target="_blank"
+   class="btn btn-sm btn-download-source-button dropdown-item"
+   title="Download source file"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file"></i>
+  </span>
+<span class="btn__text-container">.md</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li>
+<button onclick="window.print()"
+  class="btn btn-sm btn-download-pdf-button dropdown-item"
+  title="Print to PDF"
+  data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file-pdf"></i>
+  </span>
+<span class="btn__text-container">.pdf</span>
+</button>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+<button onclick="toggleFullScreen()"
+  class="btn btn-sm btn-fullscreen-button"
+  title="Fullscreen mode"
+  data-bs-placement="bottom" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-expand"></i>
+  </span>
+
+</button>
+
+
+
+<script>
+document.write(`
+  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button" title="light/dark" aria-label="light/dark" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto"></i>
+  </button>
+`);
+</script>
+
+
+<script>
+document.write(`
+  <button class="btn btn-sm pst-navbar-icon search-button search-button__button" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass fa-lg"></i>
+  </button>
+`);
+</script>
+<button class="sidebar-toggle secondary-toggle btn btn-sm" title="Toggle secondary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <span class="fa-solid fa-list"></span>
+</button>
+</div></div>
+      
+    </div>
+  
+</div>
+</div>
+              
+              
+
+<div id="jb-print-docs-body" class="onlyprint">
+    <h1>The 6-DOF coefficient model: from Malz et al. (2019), term by term</h1>
+    <!-- Table of contents -->
+    <div id="print-main-content">
+        <div id="jb-print-toc">
+            
+            <div>
+                <h2> Contents </h2>
+            </div>
+            <nav aria-label="Page">
+                <ul class="visible nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-starting-point-malz-et-al-2019">1. The starting point: Malz et al. (2019)</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-terms-stepwise-regression">2. Adding terms: stepwise regression</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-candidate-groups">3. The candidate groups</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-selection-path-lei-v3-complete-base-stage-421-anchors">4. The selection path (LEI-V3, complete base stage: 421 anchors)</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#where-the-result-departs-from-malz-and-why">5. Where the result departs from Malz, and why</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#the-data">5.1 The data</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#frame-and-reference-points">5.2 Frame and reference points</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#validation-complete-base-stage">6. Validation (complete base stage)</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#limits-and-next-steps">7. Limits and next steps</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#why-not-a-free-polynomial">8. Why not a free polynomial</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#references">References</a></li>
+</ul>
+            </nav>
+        </div>
+    </div>
+</div>
+
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="the-6-dof-coefficient-model-from-malz-et-al-2019-term-by-term">
+<h1>The 6-DOF coefficient model: from Malz et al. (2019), term by term<a class="headerlink" href="#the-6-dof-coefficient-model-from-malz-et-al-2019-term-by-term" title="Link to this heading">#</a></h1>
+<p>The coefficient file (<code class="docutils literal notranslate"><span class="pre">kite_6dof_coefficients.md</span></code>) stores tables. This document
+explains the model that fills them: where it starts, how terms are added, why
+each one is there, and how the result differs from the reference it starts from,
+the rigid-wing model of Malz et al. (2019) for the Ampyx AP2. Everything is
+identified from the aerostructural sweep (VSM on the deformed wireframe kite). No
+flight data is used.</p>
+<p>Code: <code class="docutils literal notranslate"><span class="pre">awetrim.identification.rigid_body_coefficients</span></code> (<code class="docutils literal notranslate"><span class="pre">MALZ_BASELINE</span></code>,
+<code class="docutils literal notranslate"><span class="pre">CANDIDATE_GROUPS</span></code>, <code class="docutils literal notranslate"><span class="pre">DerivativeModel</span></code>, <code class="docutils literal notranslate"><span class="pre">fit_derivative_model</span></code>,
+<code class="docutils literal notranslate"><span class="pre">derivative_tables</span></code>), driven by
+<code class="docutils literal notranslate"><span class="pre">examples/3_rom_identification/identify_6dof_coefficients.py</span></code>
+(<code class="docutils literal notranslate"><span class="pre">--lateral-model</span></code> and <code class="docutils literal notranslate"><span class="pre">--longitudinal-model</span></code>, both <code class="docutils literal notranslate"><span class="pre">stepwise</span></code> by default). The
+selection path is stored in the file (<code class="docutils literal notranslate"><span class="pre">provenance.lateral_model.fit.path</span></code>,
+<code class="docutils literal notranslate"><span class="pre">provenance.longitudinal_model.fit.path</span></code>).</p>
+<section id="the-starting-point-malz-et-al-2019">
+<h2>1. The starting point: Malz et al. (2019)<a class="headerlink" href="#the-starting-point-malz-et-al-2019" title="Link to this heading">#</a></h2>
+<p>Malz et al. model the AP2, a rigid glider with ailerons, elevator and rudder, with
+force and moment coefficients in body axes (their Eqs. 15 and 16):</p>
+<p>$$
+\mathbf C_F = \mathbf C_{F0}(\alpha) + \mathbf C_{F\beta}(\alpha),\beta</p>
+<ul class="simple">
+<li><p>\mathbf C_{F\omega}(\alpha),\frac{1}{2\lVert\mathbf v_a\rVert}
+\begin{bmatrix} b,\omega_x \ c,\omega_y \ b,\omega_z \end{bmatrix}</p></li>
+<li><p>\sum_{i\in{a,e,r}} \mathbf C_{F\phi_i}(\alpha),\phi_i ,
+$$</p></li>
+</ul>
+<p>and the same form for the moments $(C_l, C_m, C_n)$. Every derivative is a
+quadratic in the angle of attack (their Eq. 19),
+$C_\bullet(\alpha) = c_2\alpha^2 + c_1\alpha + c_0$. Their Table 2 fills it
+sparsely: $C_X, C_Z, C_m$ get a constant, a pitch-rate and an elevator term;
+$C_Y, C_l, C_n$ get side slip, roll rate, yaw rate, aileron and rudder terms. The
+coefficients come from Ampyx Power (AVL analyses and untethered test flights, one
+control input at a time); the model is linear in side slip, the rates and the
+deflections, and meant for attached flow. It is the classic stability-derivative
+model of flight mechanics (Etkin &amp; Reid 1996).</p>
+<p><strong>The baseline here</strong> is that structure with the kite’s controls in place of the
+control surfaces (<code class="docutils literal notranslate"><span class="pre">MALZ_BASELINE</span></code>): steering $u_s$ for the aileron and rudder,
+depower $u_p$ for the elevator, every derivative quadratic in $\alpha$:</p>
+<p>$$
+\text{lateral: } C_j = \sum_{x\in{\beta,\hat p,\hat r,u_s}} x,(c_{x0} + c_{x1}\Delta\alpha + c_{x2}\Delta\alpha^2),
+\qquad
+\text{longitudinal: } C_j = \sum_{x\in{1,\hat q,\Delta u_p}} x,(c_{x0} + c_{x1}\Delta\alpha + c_{x2}\Delta\alpha^2),
+$$</p>
+<p>with $\Delta\alpha = \alpha - \alpha_0$, $\Delta u_p = u_p - u_{p0}$ about the
+powered symmetric reference trim: 12 coefficients per lateral and 9 per
+longitudinal coefficient.</p>
+</section>
+<section id="adding-terms-stepwise-regression">
+<h2>2. Adding terms: stepwise regression<a class="headerlink" href="#adding-terms-stepwise-regression" title="Link to this heading">#</a></h2>
+<p>Terms are added only where the data requires them, in groups that each stand for
+one physical effect (<code class="docutils literal notranslate"><span class="pre">CANDIDATE_GROUPS</span></code>, Sec. 3). The procedure is the stepwise
+regression of aircraft system identification (Klein, Batterson &amp; Murphy 1981;
+Klein &amp; Morelli 2006, regression methods): forward entry of the most useful
+candidate, then a check that removes terms that no longer pay, until no candidate
+passes the entry test.</p>
+<p><strong>The fit</strong> for a given set of terms is weighted least squares on the sweep’s rows,</p>
+<p>$$
+\min_c \sum_i w_i,\bigl(C_i - \hat C(x_i; c)\bigr)^2,\qquad w_i = 20 \text{ at a trim, } 1 \text{ otherwise},
+$$</p>
+<p>with the lateral rows fitted together with their mirror images. A row is one
+aerostructural solution: an anchor’s coupled trim or a frozen-shape perturbation
+of it in $\alpha$, $\beta$ or one rate. The trims are weighted because they are the
+states the kite flies; the weight is the soft form of what a derivative expansion
+does exactly, passing through its reference state.</p>
+<p><strong>The entry and removal test.</strong> The standard tests are the partial F-test
+(F-to-enter, F-to-remove), a minimum increase of $R^2$, or Morelli’s predicted
+squared error. They assume that the residuals are measurement noise, independent
+from sample to sample. The sweep has no measurement noise: its residuals are
+model-structure error, strongly correlated within each anchor, and with tens of
+thousands of rows an F-test would call almost any term significant. The prediction
+error is therefore measured directly, by cross-validation over held-out anchors:
+the anchors are split into five folds, the model is fitted on four and predicts
+the fifth. For each coefficient two errors are taken, the RMSE over all rows of
+the held-out anchors and the RMSE at their trims. The <strong>gain</strong> of a change from
+model $M$ to $M’$ is</p>
+<p>$$
+\text{gain} = 1 - \operatorname*{mean}<em>{C}\ \frac12\left(\frac{\mathrm{CV}</em>{\text{all}}(M’)}{\mathrm{CV}_{\text{all}}(M)}</p>
+<ul class="simple">
+<li><p>\frac{\mathrm{CV}<em>{\text{trim}}(M’)}{\mathrm{CV}</em>{\text{trim}}(M)}\right),
+$$</p></li>
+</ul>
+<p>the mean over the side’s three coefficients, so that a small coefficient such as
+$C_X$ weighs as much as $C_m$, and the trims as much as the far more numerous
+perturbation rows. A group enters if it gains at least 3 % (the role of a minimum
+$R^2$ increase); after each entry, an earlier group leaves if removing it costs less
+than 1.5 % (F-to-remove below F-to-enter, so that nothing cycles).</p>
+<p><strong>What is not in the criterion.</strong> The derivatives ($\partial C/\partial\alpha$,
+the rate and steering derivatives), the steady turns and the flight are checked
+afterwards, as validation (Sec. 6), as aircraft models are validated on data not
+used in the fit.</p>
+<p><strong>Rows.</strong> The rates enter only up to 0.1 from the trim: a derivative is a local
+slope, and past about 0.1 the sweep’s loads curve in the rates (Sec. 7), which a
+model linear in the rates cannot follow; fitted anyway, those rows pull the whole
+model, trims included. The longitudinal coefficients use every $\alpha$ and side
+slip (they must hold through the stall); the lateral ones the rows within 8 deg of
+the trim’s $\alpha$ and without pitch rate, where the derivative expansion applies.</p>
+<p><strong>Holds and delivery.</strong> $\alpha$, $u_p$ and $v_a$ are held at the fitted rows’
+range, the rate terms’ $\alpha$ at the rate rows’ range, and the tables hold $u_s$
+and $v_a$ to where the anchors are (<code class="docutils literal notranslate"><span class="pre">input_support</span></code>): nothing is extrapolated. The
+model is sampled onto the file’s grids and read by multilinear interpolation; the
+file format does not depend on the model.</p>
+</section>
+<section id="the-candidate-groups">
+<h2>3. The candidate groups<a class="headerlink" href="#the-candidate-groups" title="Link to this heading">#</a></h2>
+<p>Each group is one physical effect. Lateral inputs are odd and longitudinal ones
+even under the mirror $(\beta, u_s, \hat p, \hat r) \to -(\ldots)$, so the kite’s
+left-right symmetry holds by construction (the sweep steers to one side only).</p>
+<p><strong>Lateral</strong> ($C_Y, C_l, C_n$):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>group</p></th>
+<th class="head"><p>terms</p></th>
+<th class="head"><p>physical effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>depower schedule</p></td>
+<td><p>$(\beta, \hat p, \hat r, u_s)\cdot\Delta u_p$</p></td>
+<td><p>depower changes the wing’s incidence, billow and load, so every derivative changes with the power-tape length</p></td>
+</tr>
+<tr class="row-odd"><td><p>depower schedule, nonlinear</p></td>
+<td><p>$(\beta, \hat p, \hat r, u_s)\cdot\Delta u_p^2$</p></td>
+<td><p>the derivatives move nonlinearly over the tape range</p></td>
+</tr>
+<tr class="row-even"><td><p>side-slip saturation</p></td>
+<td><p>$\beta^3$</p></td>
+<td><p>side force and roll moment saturate at large slip (the sweep reaches 25 deg)</p></td>
+</tr>
+<tr class="row-odd"><td><p>steering saturation</p></td>
+<td><p>$u_s^3$</p></td>
+<td><p>the steering response saturates at hard steering</p></td>
+</tr>
+<tr class="row-even"><td><p>steering x side slip</p></td>
+<td><p>$(u_s\beta^2, \beta u_s^2)\cdot(1, \Delta u_p)$</p></td>
+<td><p>hard steering twists the wing, which changes its side-slip derivatives</p></td>
+</tr>
+<tr class="row-odd"><td><p>steering x rates</p></td>
+<td><p>$(\hat r u_s^2, \hat p u_s^2)\cdot(1, \Delta u_p)$</p></td>
+<td><p>hard steering twists the wing, which changes its roll and yaw damping</p></td>
+</tr>
+<tr class="row-even"><td><p>airspeed (load)</p></td>
+<td><p>$(\beta, \hat p, \hat r, u_s)\cdot\Delta v_a$</p></td>
+<td><p>the canopy deforms with the aerodynamic load</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Longitudinal</strong> ($C_X, C_Z, C_m$):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>group</p></th>
+<th class="head"><p>terms</p></th>
+<th class="head"><p>physical effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>stall ($\alpha$ splines)</p></td>
+<td><p>$(\alpha_w - \alpha_k)_+$, knots 2, 5, 8, 11, 14, 18, 22 deg</p></td>
+<td><p>the kite flies close to its stall and must be represented through it</p></td>
+</tr>
+<tr class="row-odd"><td><p>stall x depower</p></td>
+<td><p>$(\alpha_w - \alpha_k)_+,\Delta u_p$</p></td>
+<td><p>the stall shape changes with the depowered geometry</p></td>
+</tr>
+<tr class="row-even"><td><p>depower, nonlinear</p></td>
+<td><p>$(1, \Delta\alpha)\cdot(\Delta u_p^2, \Delta u_p^3)$</p></td>
+<td><p>the polar moves nonlinearly over the tape range</p></td>
+</tr>
+<tr class="row-odd"><td><p>$\alpha^2$ x depower</p></td>
+<td><p>$\Delta\alpha^2,\Delta u_p$</p></td>
+<td><p>the polar’s curvature changes with depower</p></td>
+</tr>
+<tr class="row-even"><td><p>side slip</p></td>
+<td><p>$\beta^2\cdot(1, \Delta u_p, \Delta\alpha)$</p></td>
+<td><p>side slip costs lift and adds drag</p></td>
+</tr>
+<tr class="row-odd"><td><p>side slip x steering</p></td>
+<td><p>$\beta u_s\cdot(1, \Delta u_p, \Delta\alpha)$</p></td>
+<td><p>a steered, side-slipping wing loads its two halves differently</p></td>
+</tr>
+<tr class="row-even"><td><p>steering</p></td>
+<td><p>$u_s^2\cdot(1, \Delta u_p, \Delta\alpha)$</p></td>
+<td><p>steering twists the wing: drag up, lift down</p></td>
+</tr>
+<tr class="row-odd"><td><p>steering, nonlinear</p></td>
+<td><p>$u_s^4\cdot(1, \Delta u_p, \Delta\alpha)$</p></td>
+<td><p>the steering deformation is not quadratic at hard steering</p></td>
+</tr>
+<tr class="row-even"><td><p>rates x steering</p></td>
+<td><p>$(\hat r u_s, \hat p u_s)\cdot(1, \Delta u_p, \Delta\alpha)$</p></td>
+<td><p>in a turn the yaw and roll rates change the spanwise loading of the steered wing</p></td>
+</tr>
+<tr class="row-odd"><td><p>pitch damping x depower</p></td>
+<td><p>$\hat q,\Delta u_p$</p></td>
+<td><p>the pitch damping changes with the depowered geometry</p></td>
+</tr>
+<tr class="row-even"><td><p>airspeed (load)</p></td>
+<td><p>$(1, \Delta\alpha)\cdot\Delta v_a$</p></td>
+<td><p>the canopy deforms with the aerodynamic load</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The stall splines are the first-order $\alpha$ splines of Klein &amp; Morelli’s
+regression models, placed on the <strong>wing’s</strong> angle of attack
+$\alpha_w = \alpha - \delta(u_p)$: depowering rotates the wing inside the rigid
+body (one fixed body frame for all anchors; at $u_p = 2.5$ the body $\alpha$ reads
+about 12.5 deg where the wing flies at about 0 deg), and the stall sits at a wing
+angle. The offset $\delta(u_p)$ is measured at the trims (<code class="docutils literal notranslate"><span class="pre">reference.wing_alpha</span></code>).</p>
+</section>
+<section id="the-selection-path-lei-v3-complete-base-stage-421-anchors">
+<h2>4. The selection path (LEI-V3, complete base stage: 421 anchors)<a class="headerlink" href="#the-selection-path-lei-v3-complete-base-stage-421-anchors" title="Link to this heading">#</a></h2>
+<p>Held-out errors after each step (RMSE over all rows / at the trims).</p>
+<p><strong>Lateral</strong> (19 462 rows):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>step</p></th>
+<th class="head"><p>group</p></th>
+<th class="head"><p>gain</p></th>
+<th class="head"><p>coef.</p></th>
+<th class="head"><p>$C_Y$</p></th>
+<th class="head"><p>$C_l$</p></th>
+<th class="head"><p>$C_n$</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>0</p></td>
+<td><p>Malz baseline</p></td>
+<td><p></p></td>
+<td><p>12</p></td>
+<td><p>0.0317 / 0.0128</p></td>
+<td><p>0.0245 / 0.0092</p></td>
+<td><p>0.0061 / 0.0017</p></td>
+</tr>
+<tr class="row-odd"><td><p>1</p></td>
+<td><p>depower schedule</p></td>
+<td><p>39.3 %</p></td>
+<td><p>16</p></td>
+<td><p>0.0192 / 0.0062</p></td>
+<td><p>0.0159 / 0.0054</p></td>
+<td><p>0.0035 / 0.0013</p></td>
+</tr>
+<tr class="row-even"><td><p>2</p></td>
+<td><p>steering x rates</p></td>
+<td><p>6.9 %</p></td>
+<td><p>20</p></td>
+<td><p>0.0188 / 0.0053</p></td>
+<td><p>0.0155 / 0.0044</p></td>
+<td><p>0.0035 / 0.0013</p></td>
+</tr>
+<tr class="row-odd"><td><p>3</p></td>
+<td><p>depower schedule, nonlinear</p></td>
+<td><p>6.1 %</p></td>
+<td><p>24</p></td>
+<td><p>0.0186 / 0.0050</p></td>
+<td><p>0.0153 / 0.0041</p></td>
+<td><p>0.0034 / 0.0010</p></td>
+</tr>
+<tr class="row-even"><td><p>4</p></td>
+<td><p>steering x side slip</p></td>
+<td><p>5.4 %</p></td>
+<td><p>28</p></td>
+<td><p>0.0182 / 0.0047</p></td>
+<td><p>0.0149 / 0.0036</p></td>
+<td><p>0.0034 / 0.0009</p></td>
+</tr>
+<tr class="row-odd"><td><p>5</p></td>
+<td><p>side-slip saturation</p></td>
+<td><p>8.0 %</p></td>
+<td><p>29</p></td>
+<td><p>0.0152 / 0.0049</p></td>
+<td><p>0.0118 / 0.0038</p></td>
+<td><p>0.0025 / 0.0010</p></td>
+</tr>
+<tr class="row-even"><td><p>stop</p></td>
+<td><p>airspeed, steering saturation</p></td>
+<td><p>0 %</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Longitudinal</strong> (31 031 rows):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>step</p></th>
+<th class="head"><p>group</p></th>
+<th class="head"><p>gain</p></th>
+<th class="head"><p>coef.</p></th>
+<th class="head"><p>$C_X$</p></th>
+<th class="head"><p>$C_Z$</p></th>
+<th class="head"><p>$C_m$</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>0</p></td>
+<td><p>Malz baseline</p></td>
+<td><p></p></td>
+<td><p>9</p></td>
+<td><p>0.0344 / 0.0179</p></td>
+<td><p>0.1189 / 0.0641</p></td>
+<td><p>0.1524 / 0.0796</p></td>
+</tr>
+<tr class="row-odd"><td><p>1</p></td>
+<td><p>stall ($\alpha$ splines)</p></td>
+<td><p>25.0 %</p></td>
+<td><p>16</p></td>
+<td><p>0.0263 / 0.0099</p></td>
+<td><p>0.1095 / 0.0602</p></td>
+<td><p>0.1182 / 0.0435</p></td>
+</tr>
+<tr class="row-even"><td><p>2</p></td>
+<td><p>rates x steering</p></td>
+<td><p>16.8 %</p></td>
+<td><p>22</p></td>
+<td><p>0.0249 / 0.0077</p></td>
+<td><p>0.0985 / 0.0412</p></td>
+<td><p>0.1115 / 0.0321</p></td>
+</tr>
+<tr class="row-odd"><td><p>3</p></td>
+<td><p>side slip</p></td>
+<td><p>11.7 %</p></td>
+<td><p>25</p></td>
+<td><p>0.0227 / 0.0069</p></td>
+<td><p>0.0913 / 0.0322</p></td>
+<td><p>0.1011 / 0.0284</p></td>
+</tr>
+<tr class="row-even"><td><p>4</p></td>
+<td><p>depower, nonlinear</p></td>
+<td><p>8.1 %</p></td>
+<td><p>29</p></td>
+<td><p>0.0220 / 0.0062</p></td>
+<td><p>0.0893 / 0.0264</p></td>
+<td><p>0.0976 / 0.0251</p></td>
+</tr>
+<tr class="row-odd"><td><p>5</p></td>
+<td><p>side slip x steering</p></td>
+<td><p>9.3 %</p></td>
+<td><p>32</p></td>
+<td><p>0.0184 / 0.0061</p></td>
+<td><p>0.0799 / 0.0234</p></td>
+<td><p>0.0819 / 0.0248</p></td>
+</tr>
+<tr class="row-even"><td><p>6</p></td>
+<td><p>pitch damping x depower</p></td>
+<td><p>9.7 %</p></td>
+<td><p>33</p></td>
+<td><p>0.0174 / 0.0061</p></td>
+<td><p>0.0518 / 0.0212</p></td>
+<td><p>0.0754 / 0.0248</p></td>
+</tr>
+<tr class="row-odd"><td><p>stop</p></td>
+<td><p>stall x depower 1.8 %, the rest &lt; 0.5 %</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>No group was removed again. What the path says:</p>
+<ul class="simple">
+<li><p><strong>Depower is what Malz’s structure lacks first.</strong> On the lateral side scheduling
+the derivatives on the power-tape length removes 39 % of the error; on the
+longitudinal side depower is already in the baseline as the elevator’s analogue,
+and its nonlinear part enters later.</p></li>
+<li><p><strong>The stall is the first longitudinal addition</strong>: the kite flies close to it, an
+attached-flow quadratic cannot follow it.</p></li>
+<li><p><strong>The rest is steering and side slip at the kite’s large angles</strong>: steering
+combined with the rates and with side slip (both sides), side slip itself
+($\beta^3$, $\beta^2$; the sweep reaches 25 deg), and the pitch damping’s change
+with depower.</p></li>
+<li><p><strong>Effects that do not enter</strong>: the aeroelastic airspeed term, $u_s^2$ and $u_s^4$
+on their own in the longitudinal coefficients, $u_s^3$, $\alpha^2$ x depower. The
+first two were in an earlier, hand-built version; the data does not support them.</p></li>
+</ul>
+</section>
+<section id="where-the-result-departs-from-malz-and-why">
+<h2>5. Where the result departs from Malz, and why<a class="headerlink" href="#where-the-result-departs-from-malz-and-why" title="Link to this heading">#</a></h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p></p></th>
+<th class="head"><p>Malz et al. (2019), AP2</p></th>
+<th class="head"><p>Here, LEI-V3 kite</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Data</p></td>
+<td><p>AVL + untethered flight tests</p></td>
+<td><p>aerostructural simulations, frozen-shape perturbations about coupled trims</p></td>
+</tr>
+<tr class="row-odd"><td><p>Controls</p></td>
+<td><p>surface deflections, linear</p></td>
+<td><p>steering for the aileron and rudder, depower for the elevator, plus a depower schedule of every derivative (Sec. 4)</p></td>
+</tr>
+<tr class="row-even"><td><p>Angle of attack</p></td>
+<td><p>quadratic per derivative, attached flow</p></td>
+<td><p>the same quadratic plus $\alpha$ splines in the wing’s angle of attack, through the stall</p></td>
+</tr>
+<tr class="row-odd"><td><p>Side slip</p></td>
+<td><p>linear, lateral only</p></td>
+<td><p>lateral $\beta^3$, longitudinal $\beta^2$, both with steering</p></td>
+</tr>
+<tr class="row-even"><td><p>Steering in turns</p></td>
+<td><p>(no analogue)</p></td>
+<td><p>steering x rates and x side slip on both sides</p></td>
+</tr>
+<tr class="row-odd"><td><p>Body frame</p></td>
+<td><p>the rigid airframe</p></td>
+<td><p>one fixed frame (the powered symmetric trim), every deformed anchor mapped onto it</p></td>
+</tr>
+<tr class="row-even"><td><p>Reference points</p></td>
+<td><p>tether and moments at the CoM</p></td>
+<td><p>moments about the bridle point (tether attachment), angles at the CoM</p></td>
+</tr>
+<tr class="row-odd"><td><p>Coefficients</p></td>
+<td><p>given (from AVL and flights)</p></td>
+<td><p>stepwise weighted least squares on the sweep, trims weighted 20x</p></td>
+</tr>
+<tr class="row-even"><td><p>Extrapolation</p></td>
+<td><p>free polynomials</p></td>
+<td><p>held to the data in every input</p></td>
+</tr>
+<tr class="row-odd"><td><p>Validation</p></td>
+<td><p>tethered flight trajectories</p></td>
+<td><p>the sweep’s own trims: forces, slopes, steady turns; flight checks</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="the-data">
+<h3>5.1 The data<a class="headerlink" href="#the-data" title="Link to this heading">#</a></h3>
+<p>A rigid aircraft’s derivatives can be measured one surface at a time and hold for
+any flight state. A soft kite’s derivatives depend on its shape, and its shape on
+the controls and the load. The sweep therefore solves the coupled aerostructural
+trim at many anchors (depower, steering, wind), freezes each trim’s shape and
+perturbs the inflow and the rates on that shape.</p>
+</section>
+<section id="frame-and-reference-points">
+<h3>5.2 Frame and reference points<a class="headerlink" href="#frame-and-reference-points" title="Link to this heading">#</a></h3>
+<p>The tether is attached at the bridle point (the KCU), 5-6 m below the wing, not at
+the CoM as in Malz’s model. The tethered kite balances its moments there without
+the tension, so the moments are taken about the bridle point: the fitted $C_m$ is
+then that balance itself. About the CoM the same balance would be the difference of
+two large terms (with 8 kN of tension 5 m from the CoM, each about 40 kN m), and a
+small error in the fitted moment, or in the fitted force through
+$\mathbf r \times \mathbf F$, would become a large attitude error (a $C_Z$ error of
+0.05 moved over the arm, about 2.2 chords, is a $C_m$ error of about 0.1). A
+consumer transfers the moments exactly,
+$\mathbf M_{cg} = \mathbf M_b + (\mathbf r_b - \mathbf r_{cg}) \times \mathbf F$, so
+the physics does not depend on the choice; the accuracy does. The aerostructural
+model is pinned at the same point, so its loads are native there. Malz et al. do the
+same for the AP2, whose tether is assumed at the CoM: there the CoM is both the
+tether point and the moment reference.</p>
+<p>The angles, airspeed and rates are those of the CoM: the sweep applies rates about
+the KCU at a fixed KCU velocity, which for a wing 5-6 m away is mostly a change of
+airspeed; re-expressing each sample at the CoM is exact for a rigid body and leaves
+the rotary damping in the rate terms. All anchors share one fixed body frame, so
+depower and steering appear as coefficient changes, not as a rotating frame.</p>
+</section>
+</section>
+<section id="validation-complete-base-stage">
+<h2>6. Validation (complete base stage)<a class="headerlink" href="#validation-complete-base-stage" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p><strong>Trims</strong> (all 421, model vs sweep): lift median +3 % (90 % within -5 to +25 %),
+drag -6 % (-17 to +8 %); $\partial C/\partial\alpha$ at the trims within 3-8 % of
+the sweep’s finite differences (median).</p></li>
+<li><p><strong>Steady turns</strong> (a 6-DOF trim at the sweep’s conditions: window centre, gravity
+off, the sweep’s speed) against the sweep’s turn rate: $u_p$ 1.50 +7 to +14 % (-2 %
+at the hardest steering), 1.95 -1 to -9 %, 2.40 -5 to -10 %.</p></li>
+<li><p><strong>Flight</strong> (game physics, 8.4 kg KCU): held-steering turn gain 0.30-0.32 against
+the ROM’s 0.28-0.33 at $u_s = 0.1$, 0.22-0.24 against 0.24-0.26 at 0.3; hands-off
+side slip settles below 0.4 deg; recovers from a 2 s full key press; reel-in at
+the optimum’s depower without stall.</p></li>
+</ul>
+</section>
+<section id="limits-and-next-steps">
+<h2>7. Limits and next steps<a class="headerlink" href="#limits-and-next-steps" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p><strong>Hard turns.</strong> At the powered, hard-steered anchors the sweep’s loads curve in
+the yaw rate ($\partial^2 C_Z/\partial\hat r^2 \approx 2$-$4$,
+$\partial^2 C_m/\partial\hat r^2 \approx 3$-$5$ over $\hat r \pm 0.1$ about a trim
+at $\hat r \approx 0.25$; little at higher depower or unsteered), most likely from
+wing sections near the stall in the turn. Malz’s model and this file’s format are
+linear in the rates. Planned: second-order rate tables and rate x side-slip terms
+(a format change). The perturbation extension stage supplies the data (rates to
+0.3, combined with $\alpha$ and side slip).</p></li>
+<li><p><strong>The extension stage</strong> enters the final fit only once complete: on a part of the
+anchors its rows unbalance the fit.</p></li>
+<li><p><strong>The 3 % threshold</strong> is a choice; “stall x depower” stopped at 1.8 %.</p></li>
+<li><p><strong>Frozen shapes.</strong> The rate and side-slip derivatives fly the anchor’s shape; how
+much a re-solved shape would change them is not quantified.</p></li>
+</ul>
+</section>
+<section id="why-not-a-free-polynomial">
+<h2>8. Why not a free polynomial<a class="headerlink" href="#why-not-a-free-polynomial" title="Link to this heading">#</a></h2>
+<p>The first version selected a polynomial per coefficient from a large library of
+monomials (degree &lt;= 3, $\alpha$ hinges, rate terms) by cross-validation over all
+rows, the method of AWETrim’s point-mass ROM. It fitted the rows well and failed
+where it mattered. Lateral: it got the derivative ratios that set the steady turn
+($C_{n,u_s}/C_{n,r}$) wrong between the anchors. The turn rate sits where
+$C_n = 0$ and $\partial C_n/\partial\hat r$ is only about -0.04, so a $C_n$ error of
+0.001 at a trim made the turns 16-38 % too fast; its $\alpha$ x rate terms drove a
+spin. Longitudinal: selected over every row (the $\alpha$ lines to +25 deg are half
+of them, the post-stall rows a quarter), it spent its terms on the stall and missed
+the depowered trims by 11-19 % in drag. Building up from Malz’s structure, each term
+a physical effect that must earn its place on held-out anchors, avoids both.</p>
+</section>
+<section id="references">
+<h2>References<a class="headerlink" href="#references" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p>Malz, E. C., Koenemann, J., Sieberling, S., Gros, S. (2019). A reference model for
+airborne wind energy systems for optimization and control. <em>Renewable Energy</em> 140,
+1004-1011. Eqs. (15), (16), (19), Table 2.</p></li>
+<li><p>Klein, V., Batterson, J. G., Murphy, P. C. (1981). Determination of airplane model
+structure from flight data by using modified stepwise regression. NASA TP-1916.</p></li>
+<li><p>Klein, V., Morelli, E. A. (2006). <em>Aircraft System Identification: Theory and
+Practice</em>. AIAA Education Series.</p></li>
+<li><p>Morelli, E. A. (1995). Global nonlinear aerodynamic modeling using multivariate
+orthogonal functions. <em>Journal of Aircraft</em> 32(2), 270-277.</p></li>
+<li><p>Etkin, B., Reid, L. D. (1996). <em>Dynamics of Flight: Stability and Control</em>, 3rd
+ed. Wiley.</p></li>
+</ul>
+</section>
+</section>
+
+
+                </article>
+              
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+                <div class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item">
+  <div class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> Contents
+  </div>
+  <nav class="bd-toc-nav page-toc">
+    <ul class="visible nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-starting-point-malz-et-al-2019">1. The starting point: Malz et al. (2019)</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-terms-stepwise-regression">2. Adding terms: stepwise regression</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-candidate-groups">3. The candidate groups</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#the-selection-path-lei-v3-complete-base-stage-421-anchors">4. The selection path (LEI-V3, complete base stage: 421 anchors)</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#where-the-result-departs-from-malz-and-why">5. Where the result departs from Malz, and why</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#the-data">5.1 The data</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#frame-and-reference-points">5.2 Frame and reference points</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#validation-complete-base-stage">6. Validation (complete base stage)</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#limits-and-next-steps">7. Limits and next steps</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#why-not-a-free-polynomial">8. Why not a free polynomial</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#references">References</a></li>
+</ul>
+  </nav></div>
+
+</div></div>
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+<div class="bd-footer-content__inner container">
+  
+  <div class="footer-item">
+    
+<p class="component-author">
+By name
+</p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+
+  <p class="copyright">
+    
+      © Copyright year, name.
+      <br/>
+    
+  </p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+</div>
+          </footer>
+        
+
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script src="../_static/scripts/bootstrap.js?digest=dfe6caa3a7d634c4db9b"></script>
+<script src="../_static/scripts/pydata-sphinx-theme.js?digest=dfe6caa3a7d634c4db9b"></script>
+
+  <footer class="bd-footer">
+  </footer>
+  </body>
+</html>

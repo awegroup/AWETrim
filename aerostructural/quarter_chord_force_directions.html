@@ -1,0 +1,527 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>VSM force directions from the quarter chord &#8212; title</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../_static/styles/theme.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+<link href="../_static/styles/bootstrap.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+
+  
+  <link href="../_static/vendor/fontawesome/6.5.2/css/all.min.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="../_static/vendor/fontawesome/6.5.2/webfonts/fa-solid-900.woff2" />
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../_static/vendor/fontawesome/6.5.2/webfonts/fa-brands-400.woff2" />
+<link rel="preload" as="font" type="font/woff2" crossorigin href="../_static/vendor/fontawesome/6.5.2/webfonts/fa-regular-400.woff2" />
+
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/sphinx-book-theme.css?v=eba8b062" />
+    <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+  
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=dfe6caa3a7d634c4db9b" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=dfe6caa3a7d634c4db9b" />
+  <script src="../_static/vendor/fontawesome/6.5.2/js/all.min.js?digest=dfe6caa3a7d634c4db9b"></script>
+
+    <script src="../_static/documentation_options.js?v=051bfb12"></script>
+    <script src="../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../_static/copybutton.js?v=f281be69"></script>
+    <script src="../_static/scripts/sphinx-book-theme.js?v=887ef09a"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'aerostructural/quarter_chord_force_directions';</script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="docsearch:language" content="en"/>
+  </head>
+  
+  
+  <body data-bs-spy="scroll" data-bs-target=".bd-toc-nav" data-offset="180" data-bs-root-margin="0px 0px -60%" data-default-mode="">
+
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+
+  
+  <input type="checkbox"
+          class="sidebar-toggle"
+          id="pst-primary-sidebar-checkbox"/>
+  <label class="overlay overlay-primary" for="pst-primary-sidebar-checkbox"></label>
+  
+  <input type="checkbox"
+          class="sidebar-toggle"
+          id="pst-secondary-sidebar-checkbox"/>
+  <label class="overlay overlay-secondary" for="pst-secondary-sidebar-checkbox"></label>
+  
+  <div class="search-button__wrapper">
+    <div class="search-button__overlay"></div>
+    <div class="search-button__search-container">
+<form class="bd-search d-flex align-items-center"
+      action="../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         id="search-input"
+         placeholder="Search..."
+         aria-label="Search..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form></div>
+  </div>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+        
+      
+      <div class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+    
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../index.html">
+  
+  
+  
+  
+  
+  
+    <p class="title logo__title">title</p>
+  
+</a></div>
+        <div class="sidebar-primary-item">
+
+ <script>
+ document.write(`
+   <button class="btn search-button-field search-button__button" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass"></i>
+    <span class="search-button__default-text">Search</span>
+    <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+   </button>
+ `);
+ </script></div>
+        <div class="sidebar-primary-item"><nav class="bd-links bd-docs-nav" aria-label="Main">
+    <div class="bd-toc-item navbar-nav active">
+        
+    </div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+  </div>
+  
+  <div id="rtd-footer-container"></div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+
+<div class="sbt-scroll-pixel-helper"></div>
+
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item"><button class="sidebar-toggle primary-toggle btn btn-sm" title="Toggle primary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+  <span class="fa-solid fa-bars"></span>
+</button></div>
+      
+    </div>
+  
+  
+    <div class="header-article-items__end">
+      
+        <div class="header-article-item">
+
+<div class="article-header-buttons">
+
+
+
+
+
+<div class="dropdown dropdown-download-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Download this page">
+    <i class="fas fa-download"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="../_sources/aerostructural/quarter_chord_force_directions.md" target="_blank"
+   class="btn btn-sm btn-download-source-button dropdown-item"
+   title="Download source file"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file"></i>
+  </span>
+<span class="btn__text-container">.md</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li>
+<button onclick="window.print()"
+  class="btn btn-sm btn-download-pdf-button dropdown-item"
+  title="Print to PDF"
+  data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file-pdf"></i>
+  </span>
+<span class="btn__text-container">.pdf</span>
+</button>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+<button onclick="toggleFullScreen()"
+  class="btn btn-sm btn-fullscreen-button"
+  title="Fullscreen mode"
+  data-bs-placement="bottom" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-expand"></i>
+  </span>
+
+</button>
+
+
+
+<script>
+document.write(`
+  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button" title="light/dark" aria-label="light/dark" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto"></i>
+  </button>
+`);
+</script>
+
+
+<script>
+document.write(`
+  <button class="btn btn-sm pst-navbar-icon search-button search-button__button" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass fa-lg"></i>
+  </button>
+`);
+</script>
+<button class="sidebar-toggle secondary-toggle btn btn-sm" title="Toggle secondary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <span class="fa-solid fa-list"></span>
+</button>
+</div></div>
+      
+    </div>
+  
+</div>
+</div>
+              
+              
+
+<div id="jb-print-docs-body" class="onlyprint">
+    <h1>VSM force directions from the quarter chord</h1>
+    <!-- Table of contents -->
+    <div id="print-main-content">
+        <div id="jb-print-toc">
+            
+            <div>
+                <h2> Contents </h2>
+            </div>
+            <nav aria-label="Page">
+                <ul class="visible nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-the-option-does">What the option does</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#verification-in-vsm">Verification in VSM</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#effect-on-the-lei-v3">Effect on the LEI-V3</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#limits">Limits</a></li>
+</ul>
+            </nav>
+        </div>
+    </div>
+</div>
+
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="vsm-force-directions-from-the-quarter-chord">
+<h1>VSM force directions from the quarter chord<a class="headerlink" href="#vsm-force-directions-from-the-quarter-chord" title="Link to this heading">#</a></h1>
+<p>Since 2026-11-03 AWETrim runs the Vortex Step Method with its force
+directions taken from the flow at the quarter chord
+(<code class="docutils literal notranslate"><span class="pre">is_aoa_corrected:</span> <span class="pre">true</span></code>; <code class="docutils literal notranslate"><span class="pre">aerodynamics/vsm_settings.py</span></code>,
+<code class="docutils literal notranslate"><span class="pre">data/LEI-V3-KITE/as_config.yaml</span></code>). Before, it took them from the flow at the
+3/4-chord control point (<code class="docutils literal notranslate"><span class="pre">is_aoa_corrected:</span> <span class="pre">false</span></code>, the LL-3/4 model of
+Gaunaa, Li &amp; Pirrung). This note says what the switch changes, why the
+quarter-chord model is the physical one, and what it does to the LEI-V3.
+(Earlier AWETrim comments called the <code class="docutils literal notranslate"><span class="pre">false</span></code> setting “freestream
+directions”; they are the 3/4-chord ones.)</p>
+<section id="what-the-option-does">
+<h2>What the option does<a class="headerlink" href="#what-the-option-does" title="Link to this heading">#</a></h2>
+<p>The VSM solves the circulation at the 3/4-chord control point: the polar
+gives the magnitudes C_l, C_d at the angle of the flow there (thin-airfoil
+theory, TAT2), and the circulation loop is the same with either setting. The
+setting changes only the direction the lift and drag act in:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">false</span></code>: perpendicular and parallel to the flow at the 3/4-chord control
+point, the angle the polar was read at;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">true</span></code>: perpendicular and parallel to the flow at the quarter chord, where
+the bound vortex sits, with the velocity induced there by the other panels’
+bound and trailed vortices (TAT3; the LL-Gaunaa model, Gaunaa, Li &amp;
+Pirrung, TORQUE 2026).</p></li>
+</ul>
+<p>The tilt of the lift by the induced angle IS the induced drag. The 3/4-chord
+point sees a larger induced angle than the bound vortex does, so tilting the
+force by it overestimates the induced drag; the quarter-chord flow is the
+flow the bound vortex actually feels (Kutta-Joukowski).</p>
+</section>
+<section id="verification-in-vsm">
+<h2>Verification in VSM<a class="headerlink" href="#verification-in-vsm" title="Link to this heading">#</a></h2>
+<p>The check that does not depend on where forces are taken on the blade is the
+Trefftz-plane induced drag of the trailed wake (VSM <code class="docutils literal notranslate"><span class="pre">a404e10</span></code>,
+<code class="docutils literal notranslate"><span class="pre">BodyAerodynamics.compute_trefftz_plane_induced_drag</span></code>). On inviscid wings:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p></p></th>
+<th class="head"><p>quarter-chord directions</p></th>
+<th class="head"><p>3/4-chord directions</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>straight wing</p></td>
+<td><p>equal to Trefftz (four digits)</p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p>elliptic wing</p></td>
+<td><p>within 2 % of L^2 / (q pi b^2)</p></td>
+<td><p>20-40 % over</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>VSM commit <code class="docutils literal notranslate"><span class="pre">62c53af</span></code> (2026-09-17) made the quarter-chord directions VSM’s
+default on that basis (<code class="docutils literal notranslate"><span class="pre">docs/figures/03_trefftz_check.png</span></code> in VSM). On a
+curved or swept bound vortex the quarter-chord velocity holds a logarithmic
+self-induction singularity; VSM PR #165 (<code class="docutils literal notranslate"><span class="pre">feature/curved-bound-vortex-regularisation</span></code>,
+merged as <code class="docutils literal notranslate"><span class="pre">1201f6f</span></code>, the commit AWETrim pins) regularises it by spreading the
+bound vorticity along the chord (<code class="docutils literal notranslate"><span class="pre">f43bcdb</span></code>) and verifies the result
+(<code class="docutils literal notranslate"><span class="pre">a4ca2ca</span></code>, <code class="docutils literal notranslate"><span class="pre">docs/validation/curved_bound_vortex_report.pdf</span></code>). On-blade over
+Trefftz induced drag, inviscid:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>wing</p></th>
+<th class="head"><p>ratio</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>straight</p></td>
+<td><p>1.000</p></td>
+</tr>
+<tr class="row-odd"><td><p>circular arc, R = 4c (40-160 panels)</p></td>
+<td><p>0.999</p></td>
+</tr>
+<tr class="row-even"><td><p>30 deg swept</p></td>
+<td><p>0.99</p></td>
+</tr>
+<tr class="row-odd"><td><p>swept-anhedral elliptic wing (Gaunaa et al.)</p></td>
+<td><p>1.01</p></td>
+</tr>
+<tr class="row-even"><td><p>LEI-V3</p></td>
+<td><p>1.007-1.010</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The 3/4-chord directions were AWETrim’s model only because they had been
+VSM’s default; their higher drag happened to sit closer to the V3 wind-tunnel
+drag, for reasons not understood.</p>
+</section>
+<section id="effect-on-the-lei-v3">
+<h2>Effect on the LEI-V3<a class="headerlink" href="#effect-on-the-lei-v3" title="Link to this heading">#</a></h2>
+<p>Built-shape polar of the 135-panel billowed wing
+(<a class="reference internal" href="lei_v3_wing_corrections.html"><span class="std std-doc">lei_v3_wing_corrections.md</span></a>): CD -11 to -16 %,
+CMy -0.04 to -0.08, CL within 0.3 %. The mesh convergence is the same.</p>
+<p>Coupled wireframe, the identification sweep (<code class="docutils literal notranslate"><span class="pre">run_identification_sweep.py</span></code>,
+depower chains at 4-6 m/s and steering chains at 6 m/s, on a coarse 0.10 m /
+0.05 m grid), <code class="docutils literal notranslate"><span class="pre">true</span></code> against <code class="docutils literal notranslate"><span class="pre">false</span></code>:</p>
+<ul class="simple">
+<li><p>C_L(alpha) unchanged (lift slope within 1 %, same C_L,max); C_D 13-15 %
+lower at alpha 10 deg;</p></li>
+<li><p>the trims settle 0.1-0.5 deg lower in alpha; on average C_L -4 %, C_D -7 %,
+L/D +3.6 %, tether force -3 %;</p></li>
+<li><p>turn rate per unit v_a u_s at equal power tape (6 m/s): 0.72 x at 1.40 m,
+0.78 x at 1.70 m, 0.83 x at 2.10 m. With less drag the steered wing turns
+less; the reduction is largest powered.</p></li>
+</ul>
+</section>
+<section id="limits">
+<h2>Limits<a class="headerlink" href="#limits" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p>The CasADi trim runs both laws through VSM’s own force-law kernels
+(<code class="docutils literal notranslate"><span class="pre">VSM.core.panel_kernels</span></code> and
+<code class="docutils literal notranslate"><span class="pre">BodyAerodynamics.compute_quarter_chord_AIC_matrices</span></code>, VSM PR #166); with
+<code class="docutils literal notranslate"><span class="pre">true</span></code> it reproduces the NumPy trims, and <code class="docutils literal notranslate"><span class="pre">false</span></code> trims are unchanged.</p></li>
+<li><p>Stored results are not recomputed: the default ROM
+(<code class="docutils literal notranslate"><span class="pre">rom_config_aerostructural.yaml</span></code>) and its flight match were identified with
+<code class="docutils literal notranslate"><span class="pre">false</span></code>, and the snapshots under <code class="docutils literal notranslate"><span class="pre">data/LEI-V3-KITE/deformed_results/</span></code>
+record <code class="docutils literal notranslate"><span class="pre">false</span></code> in their configs. The ROM is re-identified separately.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">is_aoa_corrected:</span> <span class="pre">false</span></code> in a case’s <code class="docutils literal notranslate"><span class="pre">aerodynamic</span></code> block reproduces the
+earlier model.</p></li>
+</ul>
+</section>
+</section>
+
+
+                </article>
+              
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+                <div class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item">
+  <div class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> Contents
+  </div>
+  <nav class="bd-toc-nav page-toc">
+    <ul class="visible nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-the-option-does">What the option does</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#verification-in-vsm">Verification in VSM</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#effect-on-the-lei-v3">Effect on the LEI-V3</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#limits">Limits</a></li>
+</ul>
+  </nav></div>
+
+</div></div>
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+<div class="bd-footer-content__inner container">
+  
+  <div class="footer-item">
+    
+<p class="component-author">
+By name
+</p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+
+  <p class="copyright">
+    
+      © Copyright year, name.
+      <br/>
+    
+  </p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+</div>
+          </footer>
+        
+
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script src="../_static/scripts/bootstrap.js?digest=dfe6caa3a7d634c4db9b"></script>
+<script src="../_static/scripts/pydata-sphinx-theme.js?digest=dfe6caa3a7d634c4db9b"></script>
+
+  <footer class="bd-footer">
+  </footer>
+  </body>
+</html>
