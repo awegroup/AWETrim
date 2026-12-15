@@ -1,6 +1,121 @@
 # Changelog
 
-## Unreleased
+## v1.1.0 (2026-12-15)
+
+Since v1.0.1 the LEI-V3 ROM is re-identified on the realistic stall branch and
+steers with the turn-rate law. The time-domain model gains an implicit dynamic
+march, the lumped tether's inertia and a winch drivetrain (inertia and
+friction). The full-cycle optimiser fits its seed to the turns the kite holds
+and solves coarse to fine. The identification also produces a rigid-body 6-DOF
+coefficient file from the same sweep, and the coupled aerostructural loop is
+more robust on a new kite.
+
+**Default results change** for:
+- LEI-V3 ROM runs: the re-identified ROM, the turn-rate law, tether inertia on;
+- wireframe and step-1 aerostructural runs: the billowed wing with strut-lever
+  load transfer by default, the tip-bay correction, the KCU drag and the
+  tether in the step-1 trim;
+- coupled runs that used to stop as stagnated while their residual still fell
+  (`stagnation_min_decrease`).
+
+The breaking changes below remove what v1.0.0 deprecated: convert old files
+with v1.0.0. They also move the operating point into a `Case` and regroup
+`as_config.yaml` by subsystem. The flight-corrected ROM is still provisional
+and not reviewed; it flies the roll gain, not the turn-rate law.
+
+### Breaking changes
+
+Legacy readers and unused modules removed. Files in the old formats raise a
+`ValueError` naming the replacement; convert them with v1.0.0.
+
+- **System file.** Only awesIO system files (`components`) are read; the flat
+  `lei_v3_system_config.yaml` format and the `aero_coeffs_rom.yaml` fallback
+  are gone. The pre-awesIO `control_system.turbine {diameter,
+  thrust_coefficient}` block is rejected.
+- **ROM parameters.** `angle_pitch_depower_0` / `delta_pitch_depower` (state
+  `angle_pitch_tether_0` / `slope_angle_pitch_tether_depower`, opposite sign)
+  and the `CS: u_s` roll gain (state `params.gain_roll_steering`) are
+  rejected. `Kite.k_steering` is removed (use `gain_roll_steering`), and
+  `canonical_aero_params` is now `check_aero_params`.
+- **Structure files.** `read_struc_geometry_yaml`, `awesio_structure.to_awesio`
+  / `convert_file` and its command line, and the retired file names in
+  `case.find_struc_geometry` are removed: `load_structure` reads awesIO files
+  only (an in-memory PSM wireframe dict is still translated).
+- **`rotate_geometry`** no longer takes a single scalar angle about +y.
+- **The operating point is a `Case`.** `awetrim.aerostructural.case.Case`
+  holds what a run is: flight state, wind spec, atmosphere (`rho`, `mu`,
+  gravity) and the tape command, with no defaults on the flight state, wind or
+  command. The drivers (`billow.driver.build_case` / `solve_deformation`,
+  `wireframe.driver.build_case` / `build_case_reduced_fem` /
+  `solve_deformation` / `solve_deformation_reduced_fem`) take
+  `(case, overrides)` instead of `config_overrides`; overrides come in
+  as_config's subsystem blocks plus `output`. `CONFIG_DEFAULTS` lost its operating-point
+  keys, which also lived (with other values) in `as_config.yaml`, the step-2
+  scripts, `identification.yaml` and `aerodynamic_vsm`. Stored results keep
+  their layout and still load.
+- **`as_config.yaml` has one block per subsystem**: `aerodynamics`,
+  `structure` (`wireframe`, `billow`), `tether`, `coupling` (`trim`, `loop`,
+  `load_transfer`). The flight state, wind, atmosphere, tape command and the
+  plot flags left it, and so did the KCU point (`aerodynamic.reference_point`,
+  `structural_pss.fixed_point_indices`): the drivers take it from the
+  structure. A flat file raises. `identification.yaml`'s
+  `sweep.config_overrides` became `sweep.case` + `sweep.overrides`.
+- **ROM tether.** A ROM file's `tether` block now selects the tether of a
+  ROM run (`system.factory.load_rom_tether`); before, it was written but
+  never read and every ROM run flew the rigid lumped tether. The LEI-V3
+  ROMs and `identification.yaml` now state `rigid_lumped`, so their runs are
+  unchanged; a ROM file that states `williams` now flies it.
+- **Wireframe elongation-bound stiffening removed**, with the in-loop
+  modulus ramp and `PreparedWireframe.pin_bridle_modulus`
+  (`structural_wireframe.adapt_stiffnesses` / `modulus_stiffness_ceiling`).
+  They raised element stiffnesses for the PSM file's ten-times-too-soft lines;
+  on `structure.yml`'s datasheet moduli the bound never fires (0.13 % largest
+  elongation against 1 %, no update). Its as_config keys
+  (`update_stiffness`, `max_elongation`, `max_stiffness_factor`, ...) raise;
+  a handover's `stiffnesses` / `stiffness_factors` are ignored with a
+  warning; the meta keeps the elongation diagnostics and `final_stiffnesses`.
+- **The LEI-V3 wireframe flies the ROM's wing by default.** `as_config.yaml`
+  states `aerodynamics.billowing.contraction: 0.05` and
+  `load_transfer: strut_lever` (with its 5 panels per FEM section, 135),
+  which only `identification.yaml` used to set. The identification sweep
+  is unchanged; `run_simulation_PSM.py` drops its 54-panel base-loop
+  override and flies `as_config`'s aerodynamics.
+- **Step-1 scripts take Inputs blocks, not a CLI.** `solve_single_state.py`,
+  `compute_polars.py` and `compute_stability_derivatives.py` read a `Case`,
+  a `SHAPE` (`built`, or the `wireframe` / `billow` result of the same case
+  from step 2; `DEFORMED_FROM` for any results folder) and their own
+  settings. The kite is `examples/1_aerodynamics/common.load_kite`: the
+  structure's wing billowed and meshed as `as_config` says
+  (`wireframe.driver.wing_edges`, shared with the wireframe), the full
+  bridle, the KCU point as the moment reference, mass/CG/inertia from
+  `structure.yml` + `system.yaml`, and as_config's KCU drag, tether in the
+  trim and `pre_loop` trim bounds. The overrides of physical quantities
+  (`--mass-wing`, `--inertia-*`, `--center-of-gravity`, `--tether-diameter`,
+  `--n-panels`) and the stability script's `--deformed-case` /
+  `--list-cases` / `--rigid-body-result` are gone. Step 1 keeps its VSM
+  loop (base, no artificial viscosity): the least_squares trims stop at
+  their seed with as_config's AV loop. Default state: the step-2 PSM
+  example's case. Step-1 results change (KCU drag, billowed 135-panel wing,
+  tether in the trim).
+- **`aerodynamic_vsm.trim_bounds` / `trim_settings`**: the trim search box
+  and settings of a config, one place for the coupled and step-1 trims.
+- **The wing tip is a valid lifting-line bay.** The FEM tip bay (the curled
+  leading-edge tube) was meshed with 64-66 deg of panel sweep: VSM found
+  several circulations per tip panel and the trims cycled (CasADi trim: 2 of
+  12 realistic LEI-V3 states converged, the tips always stalled).
+  `aerostructural.wing_tip.correct_tip_bays`, applied by
+  `wireframe.driver.fem_wing`, keeps the tube length and slides the tip
+  corner until the bay is swept at most 55 deg (`panel_sweep_deg`,
+  `MAX_PANEL_SWEEP_DEG`), and warns about any bay of any kite still beyond
+  it; aerodynamic mesh only. Billowing (`billowing.billow_wing`) no longer
+  rotates the tip bays rigidly with the outer strut: the leading edge and
+  the tube end stay, the tip-bay trailing edge takes a fading share of the
+  strut's shift. LEI-V3 at the PSM example's case (CasADi trim, AV on):
+  converged, no panel past stall; 21.28 instead of 20.86 m/s, C_D -3.4 %,
+  tension +3.8 %. Wireframe step-2 and step-1 results change.
+- **Removed modules:** `utils.fitting`, `utils.sparsity_analysis`,
+  `utils.talmar_equations`, `timeseries.cycle_phase`,
+  `aerostructural.logging_config`.
 
 ### Identification: the rigid-body 6-DOF coefficient file
 
@@ -572,100 +687,6 @@ a run that used to stop as stagnated while its residual still fell now continues
 - **The LEI-V3 trim attitude box is +-30 deg**, one box with no `pre_loop` block
   (was +-4 deg in the loop, +-15 deg before it): the first trim of a steered state
   can need more, and with its root outside the box Newton has no solution.
-
-### Breaking changes
-
-Legacy readers and unused modules removed. Files in the old formats raise a
-`ValueError` naming the replacement; convert them with v1.0.0.
-
-- **System file.** Only awesIO system files (`components`) are read; the flat
-  `lei_v3_system_config.yaml` format and the `aero_coeffs_rom.yaml` fallback
-  are gone. The pre-awesIO `control_system.turbine {diameter,
-  thrust_coefficient}` block is rejected.
-- **ROM parameters.** `angle_pitch_depower_0` / `delta_pitch_depower` (state
-  `angle_pitch_tether_0` / `slope_angle_pitch_tether_depower`, opposite sign)
-  and the `CS: u_s` roll gain (state `params.gain_roll_steering`) are
-  rejected. `Kite.k_steering` is removed (use `gain_roll_steering`), and
-  `canonical_aero_params` is now `check_aero_params`.
-- **Structure files.** `read_struc_geometry_yaml`, `awesio_structure.to_awesio`
-  / `convert_file` and its command line, and the retired file names in
-  `case.find_struc_geometry` are removed: `load_structure` reads awesIO files
-  only (an in-memory PSM wireframe dict is still translated).
-- **`rotate_geometry`** no longer takes a single scalar angle about +y.
-- **The operating point is a `Case`.** `awetrim.aerostructural.case.Case`
-  holds what a run is: flight state, wind spec, atmosphere (`rho`, `mu`,
-  gravity) and the tape command, with no defaults on the flight state, wind or
-  command. The drivers (`billow.driver.build_case` / `solve_deformation`,
-  `wireframe.driver.build_case` / `build_case_reduced_fem` /
-  `solve_deformation` / `solve_deformation_reduced_fem`) take
-  `(case, overrides)` instead of `config_overrides`; overrides come in
-  as_config's subsystem blocks plus `output`. `CONFIG_DEFAULTS` lost its operating-point
-  keys, which also lived (with other values) in `as_config.yaml`, the step-2
-  scripts, `identification.yaml` and `aerodynamic_vsm`. Stored results keep
-  their layout and still load.
-- **`as_config.yaml` has one block per subsystem**: `aerodynamics`,
-  `structure` (`wireframe`, `billow`), `tether`, `coupling` (`trim`, `loop`,
-  `load_transfer`). The flight state, wind, atmosphere, tape command and the
-  plot flags left it, and so did the KCU point (`aerodynamic.reference_point`,
-  `structural_pss.fixed_point_indices`): the drivers take it from the
-  structure. A flat file raises. `identification.yaml`'s
-  `sweep.config_overrides` became `sweep.case` + `sweep.overrides`.
-- **ROM tether.** A ROM file's `tether` block now selects the tether of a
-  ROM run (`system.factory.load_rom_tether`); before, it was written but
-  never read and every ROM run flew the rigid lumped tether. The LEI-V3
-  ROMs and `identification.yaml` now state `rigid_lumped`, so their runs are
-  unchanged; a ROM file that states `williams` now flies it.
-- **Wireframe elongation-bound stiffening removed**, with the in-loop
-  modulus ramp and `PreparedWireframe.pin_bridle_modulus`
-  (`structural_wireframe.adapt_stiffnesses` / `modulus_stiffness_ceiling`).
-  They raised element stiffnesses for the PSM file's ten-times-too-soft lines;
-  on `structure.yml`'s datasheet moduli the bound never fires (0.13 % largest
-  elongation against 1 %, no update). Its as_config keys
-  (`update_stiffness`, `max_elongation`, `max_stiffness_factor`, ...) raise;
-  a handover's `stiffnesses` / `stiffness_factors` are ignored with a
-  warning; the meta keeps the elongation diagnostics and `final_stiffnesses`.
-- **The LEI-V3 wireframe flies the ROM's wing by default.** `as_config.yaml`
-  states `aerodynamics.billowing.contraction: 0.05` and
-  `load_transfer: strut_lever` (with its 5 panels per FEM section, 135),
-  which only `identification.yaml` used to set. The identification sweep
-  is unchanged; `run_simulation_PSM.py` drops its 54-panel base-loop
-  override and flies `as_config`'s aerodynamics.
-- **Step-1 scripts take Inputs blocks, not a CLI.** `solve_single_state.py`,
-  `compute_polars.py` and `compute_stability_derivatives.py` read a `Case`,
-  a `SHAPE` (`built`, or the `wireframe` / `billow` result of the same case
-  from step 2; `DEFORMED_FROM` for any results folder) and their own
-  settings. The kite is `examples/1_aerodynamics/common.load_kite`: the
-  structure's wing billowed and meshed as `as_config` says
-  (`wireframe.driver.wing_edges`, shared with the wireframe), the full
-  bridle, the KCU point as the moment reference, mass/CG/inertia from
-  `structure.yml` + `system.yaml`, and as_config's KCU drag, tether in the
-  trim and `pre_loop` trim bounds. The overrides of physical quantities
-  (`--mass-wing`, `--inertia-*`, `--center-of-gravity`, `--tether-diameter`,
-  `--n-panels`) and the stability script's `--deformed-case` /
-  `--list-cases` / `--rigid-body-result` are gone. Step 1 keeps its VSM
-  loop (base, no artificial viscosity): the least_squares trims stop at
-  their seed with as_config's AV loop. Default state: the step-2 PSM
-  example's case. Step-1 results change (KCU drag, billowed 135-panel wing,
-  tether in the trim).
-- **`aerodynamic_vsm.trim_bounds` / `trim_settings`**: the trim search box
-  and settings of a config, one place for the coupled and step-1 trims.
-- **The wing tip is a valid lifting-line bay.** The FEM tip bay (the curled
-  leading-edge tube) was meshed with 64-66 deg of panel sweep: VSM found
-  several circulations per tip panel and the trims cycled (CasADi trim: 2 of
-  12 realistic LEI-V3 states converged, the tips always stalled).
-  `aerostructural.wing_tip.correct_tip_bays`, applied by
-  `wireframe.driver.fem_wing`, keeps the tube length and slides the tip
-  corner until the bay is swept at most 55 deg (`panel_sweep_deg`,
-  `MAX_PANEL_SWEEP_DEG`), and warns about any bay of any kite still beyond
-  it; aerodynamic mesh only. Billowing (`billowing.billow_wing`) no longer
-  rotates the tip bays rigidly with the outer strut: the leading edge and
-  the tube end stay, the tip-bay trailing edge takes a fading share of the
-  strut's shift. LEI-V3 at the PSM example's case (CasADi trim, AV on):
-  converged, no panel past stall; 21.28 instead of 20.86 m/s, C_D -3.4 %,
-  tension +3.8 %. Wireframe step-2 and step-1 results change.
-- **Removed modules:** `utils.fitting`, `utils.sparsity_analysis`,
-  `utils.talmar_equations`, `timeseries.cycle_phase`,
-  `aerostructural.logging_config`.
 
 ## v1.0.1 (2026-11-02)
 
