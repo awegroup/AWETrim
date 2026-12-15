@@ -235,7 +235,7 @@ coupling:
     # previous iteration's converged circulation, as the wireframe loop always
     # does. false = each trim starts from a cold VSM solve, as before; near a
     # panel's stall fold that re-picks its branch every iteration and the loop
-    # can cycle between two trim roots (Genetrix Hydra, 2026-11-17).
+    # can cycle between two trim roots (seen on a new kite, 2026-11-17).
     gamma_continuation: !!bool false
 
     # Search bounds for quasi-steady variables [physical units as noted]

@@ -188,7 +188,7 @@ a run that used to stop as stagnated while its residual still fell now continues
   loop trim with the previous iteration's converged circulation, as the
   wireframe loop always has. Without it each trim starts cold and a panel on
   its stall fold can switch branch every iteration, so the loop cycles and
-  never converges (Genetrix Hydra step-3 sweep: three states, all converge
+  never converges (a new kite's step-3 sweep: three states, all converge
   seeded).
 
 ### Server: ROM forces at one state and the power-tape match to another model

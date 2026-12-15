@@ -594,10 +594,9 @@ loop (`coupled_solver_qsm`) has handed every trim the previous iteration's
 `quasi_steady_trim.gamma_continuation: true` (opt-in, 2026-11-17; default
 false = a cold VSM solve per trim, unchanged). Near a panel's stall fold the
 trim has two roots (pre- and post-stall circulation on that panel), and the
-cold solve re-picks one every iteration: on the Genetrix Hydra the loop then
-cycled between them (period 5-7) and ran to `max_iter` on three sweep states
-(6 m/s 1.85 m, 5 m/s 2.05 m and steered); seeded, all three hold one branch
-and converge. Whether it should become the default is open (it would change
+cold solve re-picks one every iteration: on a new kite the loop then cycled
+between them (period 5-7) and ran to `max_iter` on three step-3 sweep states;
+seeded, all three hold one branch and converge. Whether it should become the default is open (it would change
 stored Billow results).
 
 There is no time step any more. `dt` was the kinetic-damping solver's
