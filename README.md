@@ -60,7 +60,7 @@ python examples/2_aerostructural/run_simulation_PSM.py
 python examples/2_aerostructural/run_simulation_BILLOW.py
 
 # Optimise a full pumping cycle with the reduced-order model (seed first, then optimise)
-python examples/4_trajectory_optimization/cycle/fit_periodic_cycle_config.py --kite LEI-V3-KITE --auto
+python examples/4_trajectory_optimization/cycle/fit_periodic_cycle_config.py --kite LEI-V3-KITE --size
 python examples/4_trajectory_optimization/cycle/run_full_cycle_opti.py --kite LEI-V3-KITE
 ```
 
@@ -82,7 +82,7 @@ src/awetrim/
   flight_data/     Reader for flights reconstructed by EKF-AWE (workflow step 5)
   identification/  ROM aero-parameter and turn-rate-law identification
   plotting/        Shared kite + tether plotting helpers
-  utils/           Reference frames, fitting, default bounds and limits
+  utils/           Reference frames, default bounds and limits
 
 data/<kite>/       Per-kite configs (system, geometry, aerostructural, ROM, EKF)
 examples/          Runnable examples, one folder per workflow step (see examples/README.md)

@@ -27,7 +27,15 @@ The step-1 aerodynamics (bridle drag, mass and inertia) read it too.
 The model is written FULLY RESOLVED, as awesIO requires: every node, including
 the strut padding and the canopy chord nodes the old reader used to generate,
 is a row of `points`. Positions are the kite's KA frame (x leading to trailing
-edge, y to the left tip, z up) with the KCU at the origin.
+edge, y to the starboard tip, z up) with the KCU at the origin. The frame is
+right-handed, so +y is the kite's own right wing: the right hand of a pilot
+facing the leading edge with the canopy overhead, aircraft FRD +y
+(`awetrim.identification.rigid_body_axes.FRD_IN_STRUC`). Seen from the front
+or from the ground station, that tip is on the observer's left. The first
+steering tape (`steering_tape_62`, on the +y side) is the one a positive
+steering half-difference shortens, so a positive `u_s` turns the kite to its
+right (`tests/identification/test_rigid_body_axes.py` pins the side and the
+shortening).
 
 - **Masses** follow awesIO's rule: a reader derives the lines (half of each
   segment to its ends) and the fabric (an equal share of each face), and the
@@ -57,9 +65,8 @@ name, `structure.yml` (a wireframe: its wing is spring members with
 
 Until 2026-10-29 the geometry was `struc_geometry_FEM_full.yaml` (an AWETrim
 authoring format the reader expanded on every run) and the snapshots were
-PSM-format `struc_geometry.yaml`. Both are in git history.
-`load_structure` still reads them, converting on the fly with a
-DeprecationWarning; convert a file once with
+PSM-format `struc_geometry.yaml`. Both are in git history. Their reader
+was removed after v1.0.0; convert a file with AWETrim v1.0.0:
 
     python -m awetrim.aerostructural.coupled.awesio_structure OLD.yaml structure.yml
 

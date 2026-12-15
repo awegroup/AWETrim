@@ -137,6 +137,12 @@ This is fast and useful for estimating local aerodynamic derivatives.
 
 This is more physical but more expensive.
 
+> Not done, by design (2026-12): the 6-DOF tables use Option A only
+> (`run_identification_sweep.py --perturbations`). The wireframe is held at the
+> KCU alone, so a prescribed perturbation's unbalanced moment has nothing in
+> the structure to react it; the frozen shape is stated as an assumption of the
+> coefficient file instead.
+
 ### Recommended approach
 
 Use a hybrid strategy:

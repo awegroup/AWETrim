@@ -9,29 +9,41 @@ from awetrim.system import create_system_model_from_yaml
 
 
 def _write_config(path, wind):
+    """An awesIO system file at ``path`` and its sibling ``rom_config.yaml``."""
+    (path.parent / "rom_config.yaml").write_text(
+        """
+aerodynamics:
+  model: coeffs
+  params:
+    CD0: 0.1
+    CL0: 0.0
+    angle_pitch_tether_0: 0.1
+    slope_angle_pitch_tether_depower: 0.2
+    gain_roll_steering: -0.15
+  coefficients:
+    CL: []
+    CD: []
+""",
+        encoding="utf-8",
+    )
     path.write_text(
         f"""
-wing:
-  mass: 15
-  area: 19.75
-  aerodynamics:
-    model: coeffs
-    params:
-      CD0: 0.1
-      CL0: 0.0
-      angle_pitch_depower_0: -0.1
-      delta_pitch_depower: -0.2
-    coefficients:
-      CL: []
-      CD: []
-      CS:
-        - var: u_s
-          power: 1
-          coef: 0.15
-kcu:
-  mass: 10
-tether:
-  diameter: 0.01
+metadata:
+  name: test-kite
+  awesIO_version: 0.1.0
+  schema: system_schema.yml
+components:
+  kites:
+    - wing:
+        structure:
+          mass: 15
+          projected_surface_area: 19.75
+      control_system:
+        structure:
+          mass: 10
+  tethers:
+    - structure:
+        diameter: 0.01
 wind:
 {wind}
 """,
@@ -208,6 +220,19 @@ def test_extract_hardware_limits_ignores_half_specified_winch_speed():
     assert "speed_radial" not in hw
 
 
+def test_extract_hardware_limits_maps_drum_friction_only_when_complete():
+    # drums[0].friction_coulomb / friction_viscous -> limits["winch_friction"],
+    # read by opti_phase only when sim_parameters.winch_friction is set.
+    from awetrim.system.factory import _extract_hardware_limits
+
+    hw = _extract_hardware_limits({}, {}, {"friction_coulomb": 122.0, "friction_viscous": 30.7})
+    assert hw["winch_friction"] == (122.0, 30.7)
+    assert "winch_friction" not in _extract_hardware_limits({}, {}, {"friction_coulomb": 122.0})
+    hw = _extract_hardware_limits({}, {}, {"friction_load_fraction": 0.05})
+    assert hw["drivetrain_load_fraction"] == 0.05
+    assert "drivetrain_load_fraction" not in _extract_hardware_limits({}, {}, {})
+
+
 def test_system_yaml_winch_envelope_reaches_the_optimizer_limits():
     from awetrim.timeseries.phase_parametrized import PhaseParameterized
     from awetrim.utils.config_paths import LEI_V3_SYSTEM_CONFIG
@@ -222,6 +247,7 @@ def test_system_yaml_winch_envelope_reaches_the_optimizer_limits():
 
     assert lim["speed_radial"] == model.hardware_limits["speed_radial"]
     assert lim["winch_acceleration"] == model.hardware_limits["winch_acceleration"]
+    assert lim["winch_friction"] == model.hardware_limits["winch_friction"]
 
 
 def test_depower_box_is_clipped_to_the_rom_validity_band():
@@ -295,13 +321,11 @@ def test_apply_tension_floor_rules():
         apply_tension_floor({"tension_tether_ground": (300.0, 500.0)}, 602.0)
 
 
-def test_legacy_config_yields_empty_hardware_limits(tmp_path):
-    # The legacy format has no actuator-limit block -> the optimizer falls back
-    # entirely to DEFAULT_OPTI_LIMITS.
-    config_path = tmp_path / "kite.yaml"
-    _write_config(config_path, "  model: uniform\n  direction_wind: 0\n  speed_wind_ref: 8\n")
-    model = create_system_model_from_yaml(config_path)
-    assert model.hardware_limits == {}
+def test_a_flat_legacy_system_file_is_rejected(tmp_path):
+    config_path = tmp_path / "lei_v3_system_config.yaml"
+    config_path.write_text("wing:\n  mass: 15\n  area: 19.75\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not an awesIO system file"):
+        create_system_model_from_yaml(config_path)
 
 
 def test_resolve_opti_limits_merges_hardware_over_defaults():
@@ -342,3 +366,55 @@ def test_resolve_opti_limits_empty_is_exactly_defaults():
         _resolve_opti_limits = PhaseParameterized._resolve_opti_limits
 
     assert _Stub()._resolve_opti_limits() == dict(DEFAULT_OPTI_LIMITS)
+
+
+def test_a_rom_run_flies_the_tether_its_rom_file_states(tmp_path):
+    """The ROM file's ``tether`` block selects the model of a ROM run; an
+    explicit ``tether_config`` (an aerostructural run's as_config) wins."""
+    from awetrim.system.tether import RigidLumpedTether
+    from awetrim.system.williams_tether import WilliamsTether
+
+    config_path = tmp_path / "kite.yaml"
+    _write_config(config_path, "  model: uniform\n  speed_wind_ref: 8.0")
+    assert isinstance(create_system_model_from_yaml(config_path).tether, RigidLumpedTether)
+
+    rom = tmp_path / "rom_config.yaml"
+    rom.write_text(rom.read_text(encoding="utf-8") + "tether:\n  model: williams\n  n_elements: 4\n",
+                   encoding="utf-8")
+    assert isinstance(create_system_model_from_yaml(config_path).tether, WilliamsTether)
+    explicit = create_system_model_from_yaml(config_path, tether_config={"model": "rigid_lumped"})
+    assert isinstance(explicit.tether, RigidLumpedTether)
+
+
+@pytest.mark.parametrize(
+    "rom", ["rom_config_aerostructural.yaml", "rom_config_aerostructural_flight_corrected.yaml"]
+)
+def test_lei_v3_roms_fly_the_rigid_lumped_tether(rom):
+    from awetrim.system.tether import RigidLumpedTether
+    from awetrim.utils.config_paths import LEI_V3_SYSTEM_CONFIG
+
+    model = create_system_model_from_yaml(LEI_V3_SYSTEM_CONFIG, aero_yaml_path=rom)
+    assert isinstance(model.tether, RigidLumpedTether)
+
+
+def test_extract_hardware_limits_maps_drum_inertia():
+    # drums[0].inertia_equivalent_mass [kg at the tether] -> limits["winch_inertia_mass"]
+    from awetrim.system.factory import _extract_hardware_limits
+
+    hw = _extract_hardware_limits({}, {}, {"inertia_equivalent_mass": 300.7})
+    assert hw["winch_inertia_mass"] == 300.7
+    assert "winch_inertia_mass" not in _extract_hardware_limits({}, {}, {})
+
+
+def test_lumped_tether_inertia_from_config():
+    from awetrim.system.factory import create_tether_from_config
+
+    assert create_tether_from_config({"model": "rigid_lumped"}, diameter=0.008, density=724.0).inertia
+    assert create_tether_from_config(None, diameter=0.008, density=724.0).inertia
+    assert not create_tether_from_config(
+        {"model": "rigid_lumped", "inertia": False}, diameter=0.008, density=724.0
+    ).inertia
+    with pytest.raises(ValueError, match="lumped tether only"):
+        create_tether_from_config(
+            {"model": "williams", "inertia": True}, diameter=0.008, density=724.0
+        )

@@ -1,8 +1,8 @@
 """Full pumping-cycle optimization as a single periodic spline + depower profile.
 
-This is the "full opti" counterpart to ``run_cycle_simulation.py`` (which stitches
-a reel-out ``Phase`` to a parametrized ``ReelinSimple``). Here the **entire**
-pumping cycle is one ``spline_periodic`` ``Phase``:
+Instead of stitching a reel-out ``Phase`` to a parametrized ``ReelinSimple``
+(``awetrim.timeseries.Cycle``), the **entire** pumping cycle is one
+``spline_periodic`` ``Phase``:
 
   * the path is a single periodic B-spline over the whole cycle (reel-out
     figures + reel-in), generated -- synthetic and trim-feasible by default --
@@ -17,7 +17,9 @@ pumping cycle is one ``spline_periodic`` ``Phase``:
     whole radius band with it (bounded by ``DEFAULT_OPTI_LIMITS["r0"]`` and
     the per-node ``distance_radial`` band).
 
-The wind is a constant analytic profile, tunable here via ``WIND_CONFIG``.
+The wind is a constant analytic profile, the ``wind:`` block of the kite's
+cycle_profile.yaml (``--wind-config`` replaces the block, ``--wind-speed`` /
+``--wind-height`` override its speed).
 The objective is cycle-average mechanical power (a single monolithic NLP, no
 alternating / no separate reel-in phase).
 
@@ -37,13 +39,20 @@ Usage:
 
 import argparse
 import copy
+import math
 from pathlib import Path
 
 import numpy as np
 import yaml
 from scipy.signal import find_peaks
 
-from cycle_kites import DEFAULT_KITE, SEED_FILENAME, override_wind, resolve_kite
+from cycle_kites import (
+    DEFAULT_KITE,
+    SEED_FILENAME,
+    load_wind_config,
+    override_wind,
+    resolve_kite,
+)
 from cycle_kites import wind_tag as _wind_tag
 
 from awetrim.environment.wind_factory import create_wind_model
@@ -52,13 +61,15 @@ from awetrim.kinematics.parametrized_patterns import (
     reelin_control_point_mask,
 )
 from awetrim.system.factory import create_system_model_from_yaml
-from awetrim.timeseries.phase import Phase
+from awetrim.utils.time_scheme import left_step, trapezoid_increment, trapezoid_step
+from awetrim.timeseries import roll_assist
+from awetrim.timeseries.phase import Phase, step_box_active, trajectory_mean_power
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 # Everything that belongs to a KITE is read from its data folder
-# (system.yaml, rom_config.yaml, cycle_profile.yaml; see ``cycle_kites.py``)
+# (system.yaml, the ROM config it names, cycle_profile.yaml; see ``cycle_kites.py``)
 # into these globals by ``configure_kite`` (``--kite``; the module is
 # configured for DEFAULT_KITE on import):
 #   KITE_CONFIG_PATH   the kite's system.yaml (mass, tether, drum envelope,
@@ -76,7 +87,7 @@ from awetrim.timeseries.phase import Phase
 #                      ``speed_wind_ref`` at ``height_ref``; every other key is
 #                      forwarded to ``create_wind_model`` (see
 #                      build_wind_model). Regenerate the seed
-#                      (fit_periodic_cycle_config.py --auto) after changing
+#                      (fit_periodic_cycle_config.py --size) after changing
 #                      it: an old seed will not be trim-feasible at a
 #                      different wind. Wind DIRECTION is irrelevant (the whole
 #                      cycle lives in the course-aligned wind frame).
@@ -85,6 +96,8 @@ KITE_DIR = None
 KITE_CONFIG_PATH = None
 CYCLE_CONFIG_PATH = None
 RESULTS_DIR = None
+# Kite (and tether) dynamics in the march and the NLP: --dynamic.
+QUASI_STEADY = True
 DEPOWER_BAND = None
 WIND_CONFIG = None
 
@@ -152,61 +165,28 @@ configure_kite(DEFAULT_KITE)
 # ROLL_ASSIST_MAX_HALVINGS times. The power and polish stages always run at
 # scale 1: the result is the kite's own optimum. A seed that trims at scale 1
 # is optimized exactly as before.
-ROLL_ASSIST_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
-ROLL_ASSIST_MIN_STEP = 0.05
-ROLL_ASSIST_MAX_HALVINGS = 4
-
-
-def _fully_trimmed(phase, pattern_config) -> bool:
-    n = int(pattern_config["sim_parameters"]["n_points"])
-    return phase is not None and np.asarray(phase.return_variable("s")).size >= n
+# The ladder, the march and the halving schedule are awetrim.timeseries.
+# roll_assist (shared with the reel-out server's cold solve).
 
 
 def march_with_roll_assist(system_model, pattern_config, *, run_plots=False,
                            seed_warm_start=False, scales=None):
-    """Forward-simulate ``pattern_config`` at the smallest roll-gain scale that
-    trims it. Returns ``(cycle, phase, scale, failure)``: the Phase object
-    (its kite left at that scale), the simulated phase, the scale, and the
-    error of the scale-1 attempt (None if it succeeded). When no scale trims
-    it, ``cycle`` and ``phase`` are the attempt that got furthest (``None``
-    if all raised; the kite left at its scale, which the returned
-    ``reached_scale`` attribute of ``phase`` records) and ``scale`` is None:
-    a seed tuner then works on the region the assisted march actually
-    reaches. (Not monotonic in the scale: too much roll gain can lose the
-    first node's root, so every scale is tried.) A strict config
-    (``require_full_trajectory``) raises on a failed node; a non-strict one
-    returns a truncated phase."""
-    best, first_failure = (None, None, None, -1), None
-    for scale in scales or ROLL_ASSIST_SCALES:
-        system_model.kite.gain_roll_scale = float(scale)
-        cycle = Phase(
+    """``roll_assist.march_with_roll_assist`` on a fresh Phase of
+    ``pattern_config`` started from ``build_start_state``. Returns ``(cycle,
+    phase, scale, failure)``; see there."""
+    return roll_assist.march_with_roll_assist(
+        system_model.kite,
+        lambda: Phase(
             system_model=system_model,
             pattern_config=pattern_config,
             start_state=build_start_state(pattern_config),
-        )
-        try:
-            phase, _ = cycle.run_simulation(
-                run_plots=run_plots, phase_sim=True, seed_warm_start=seed_warm_start
-            )
-        except RuntimeError as exc:
-            print(f"  roll gain x {scale:g}: march failed ({exc})")
-            first_failure = first_failure or exc
-            continue
-        if _fully_trimmed(phase, pattern_config):
-            if scale != 1.0:
-                print(f"Roll-gain assist: the seed trims at {scale:g} x k(u_p) "
-                      f"(not at 1: {first_failure}); the optimizer continues it back to 1")
-            return cycle, phase, float(scale), first_failure
-        reached = int(np.asarray(phase.return_variable("s")).size)
-        print(f"  roll gain x {scale:g}: trim truncated at node {reached}")
-        first_failure = first_failure or RuntimeError(f"trim truncated at node {reached}")
-        if reached > best[3]:
-            best = (cycle, phase, float(scale), reached)
-    cycle, phase, scale, _ = best
-    system_model.kite.gain_roll_scale = scale or 1.0
-    if phase is not None:
-        phase.reached_scale = scale
-    return cycle, phase, None, first_failure
+            quasi_steady=QUASI_STEADY,
+        ),
+        int(pattern_config["sim_parameters"]["n_points"]),
+        scales=scales,
+        run_plots=run_plots,
+        seed_warm_start=seed_warm_start,
+    )
 
 
 def _roll_assist_stages(stages, assist):
@@ -214,11 +194,7 @@ def _roll_assist_stages(stages, assist):
     if not assist or assist == 1.0:
         return [dict(stage, roll_scale=1.0) for stage in stages]
     plan = [dict(stages[0], roll_scale=assist)]
-    scale = assist
-    while scale > 1.0:
-        scale = 1.0 + (scale - 1.0) / 2.0
-        if scale - 1.0 < ROLL_ASSIST_MIN_STEP:
-            scale = 1.0
+    for scale in roll_assist.continuation_scales(assist):
         plan.append(dict(stages[0], roll_scale=scale, continuation=True, halvings=0,
                          label=f"roll-gain continuation | k(u_p) x {scale:g}"))
     return plan + [dict(stage, roll_scale=1.0) for stage in stages[1:]]
@@ -227,7 +203,7 @@ def _roll_assist_stages(stages, assist):
 def _retry_continuation(stages, i) -> bool:
     """Insert the midpoint before a failed continuation step ``i``."""
     stage = stages[i]
-    if not stage.get("continuation") or stage["halvings"] >= ROLL_ASSIST_MAX_HALVINGS:
+    if not stage.get("continuation") or stage["halvings"] >= roll_assist.ROLL_ASSIST_MAX_HALVINGS:
         return False
     previous = stages[i - 1]["roll_scale"]
     mid = 0.5 * (previous + stage["roll_scale"])
@@ -235,6 +211,85 @@ def _retry_continuation(stages, i) -> bool:
     stages.insert(i, dict(stage, roll_scale=mid,
                           label=f"roll-gain continuation | k(u_p) x {mid:g} (step halved)"))
     print(f"    continuation step failed; retrying from the midpoint x {mid:g}")
+    return True
+
+
+#: Times a failed power stage is retried with its step box halved.
+MAX_BOX_HALVINGS = 2
+#: A stalled power stage whose last iterate is this close to feasible (IPOPT
+#: inf_pr on the hand-scaled rows) is resumed from it, at most MAX_RESUMES times.
+RESUME_TOLERANCE = 0.05
+MAX_RESUMES = 2
+#: An optimum on the step box's edge is solved again with the box re-centred,
+#: at most MAX_RECENTRES times, until the pass gains less than RECENTRE_MIN_GAIN.
+MAX_RECENTRES = 3
+RECENTRE_MIN_GAIN = 1e-3
+
+
+def _trajectory_mean_power(trajectory):
+    """Cycle-mean power [W] of an optimized trajectory (awetrim.timeseries.phase)."""
+    return trajectory_mean_power(trajectory)
+
+
+def _resume_stalled(stage, cycle) -> bool:
+    """True when a failed stage left a nearly feasible iterate behind
+    (Phase.run_simulation_opti's resume_tolerance) and may run again from it.
+
+    A stall -- the iteration limit reached while still climbing the flat power
+    ridge with tiny accepted steps -- is not a wrong region: the next solve,
+    from that iterate with a fresh box, barrier and quasi-Newton memory, goes
+    on where it stopped (the turn-rate ROM at 7 m/s stopped at a trim residual
+    of 6.5e-3). Restarting from the previous optimum instead repeats the same
+    crawl."""
+    if not getattr(cycle, "adopted_failed_iterate", False):
+        return False
+    if stage.get("resumes", 0) >= MAX_RESUMES:
+        return False
+    stage["resumes"] = stage.get("resumes", 0) + 1
+    print(f"    stage stalled near feasibility; resuming from its last iterate "
+          f"({stage['resumes']}/{MAX_RESUMES}), step box re-centred")
+    return True
+
+
+def _recentre_box(stage, previous_power, power) -> bool:
+    """True when an optimum on the step box's edge should be solved again with
+    the box re-centred on it: the box, not the optimum, stopped the move. Not
+    after MAX_RECENTRES passes, nor once a re-centred pass gained less than
+    RECENTRE_MIN_GAIN of the power (the box only touched)."""
+    if stage.get("recentres", 0) >= MAX_RECENTRES:
+        return False
+    if previous_power is not None and power is not None:
+        gain = (power - previous_power) / max(abs(previous_power), 1e-9)
+        if gain < RECENTRE_MIN_GAIN:
+            print(f"    step box active, but the re-centred pass gained {gain:.2%}: done")
+            return False
+    stage["recentres"] = stage.get("recentres", 0) + 1
+    print(f"    step box active at the optimum; solving again with the box re-centred "
+          f"({stage['recentres']}/{MAX_RECENTRES})")
+    return True
+
+
+def _retry_halved_box(stages, i) -> bool:
+    """Halve the step box of a failed power stage ``i`` and run it again.
+
+    The box bounds how far one solve may move the path. A box too wide for the
+    kite lets one IPOPT step tear the figure eight apart, and the iterate ends
+    where the kite cannot trim (restoration, iteration limit); the same stage
+    from the same point converges with a smaller box (the turn-rate ROM at
+    6 m/s: +-0.6 rad failed, +-0.3 converged). The wide box stays the first try,
+    since a binding box costs power. The closing stage keeps its own box
+    (``scale_box: False``)."""
+    stage = stages[i]
+    if not stage.get("step_bounds") or stage.get("scale_box", True) is False:
+        return False
+    if stage.get("box_halvings", 0) >= MAX_BOX_HALVINGS:
+        return False
+    # the stage's own box, restored for re-centred passes once a halved one converged
+    stage.setdefault("step_bounds_full", dict(stage["step_bounds"]))
+    stage["step_bounds"] = {k: 0.5 * float(v) for k, v in stage["step_bounds"].items()}
+    stage["box_halvings"] = stage.get("box_halvings", 0) + 1
+    print(f"    stage failed; retrying it with the step box halved "
+          f"({stage['box_halvings']}/{MAX_BOX_HALVINGS}): {stage['step_bounds']}")
     return True
 
 
@@ -370,6 +425,15 @@ def describe_wind(wind_config=None):
     )
     if "z0" in cfg:
         text += f", z0={cfg['z0']:g}"
+    if cfg["model_type"] == "jet":
+        text += (
+            f", jet +{cfg['jet_amplitude']:g} m/s @ {cfg['jet_height']:g} m "
+            f"(width {cfg['jet_width']:g} m)"
+        )
+    if float(cfg.get("veer_rate", 0.0)) != 0.0:
+        text += f", veer {math.degrees(float(cfg['veer_rate'])):g} deg/m"
+        if "height_direction_ref" in cfg:
+            text += f" about {cfg['height_direction_ref']:g} m"
     return text
 
 
@@ -563,19 +627,47 @@ def _downsample_n_points(reelout_config, n_points):
     print(f"Downsampled cycle to n_points={int(n_points)}")
 
 
-def _closure_residual(result, periodic=False):
+def _resample_trajectory(trajectory, sim):
+    """A stored trajectory on this run's node grid (``sim['n_points']`` nodes
+    from ``start_angle`` to ``end_angle``, the seam excluded), each column
+    interpolated in s -- the coarse pass of --coarse-points hands its optimum
+    to the full grid this way. Unchanged when it is already on the grid."""
+    n = int(sim["n_points"])
+    s_old = np.asarray(trajectory.get("s", []), dtype=float)
+    if len(s_old) == n or len(s_old) < 2:
+        return trajectory
+    start, end = float(sim["start_angle"]), float(sim["end_angle"])
+    s_new = start + (end - start) * np.arange(n) / n
+    # a closed cycle interpolates across the seam (towards node 0), an open one clamps
+    period = {"period": end - start} if sim.get("periodic_wrap") else {}
+    print(f"Warm start resampled from {len(s_old)} to {n} nodes")
+    out = {name: np.interp(s_new, s_old, np.asarray(values, dtype=float), **period)
+           for name, values in trajectory.items() if len(values) == len(s_old)}
+    out["s"] = s_new
+    return out
+
+
+def _closure_residual(result, periodic=False, time_scheme="euler"):
     """Radial closure (m) from the optimizer's own trajectory, or None.
 
-    ``periodic`` (periodic_wrap): the seam interval's continuity residual
-    |r[N-1] + v_r[N-1] dt_seam - r[0]|; otherwise |r[-1] - r[0]|.
+    ``periodic`` (periodic_wrap): the seam interval's continuity residual in
+    the NLP's own time scheme (euler: r[N-1] + v_r[N-1] dt; bdf2: the
+    trapezoidal step and increment, awetrim.utils.time_scheme) minus r[0];
+    otherwise |r[-1] - r[0]|.
     """
     traj = getattr(result, "optimized_trajectory", {}) or {}
     r = traj.get("distance_radial")
     if r is None or len(r) < 2:
         return None
     if periodic and {"s", "s_dot", "speed_radial"} <= set(traj):
-        dt = (1.0 - float(traj["s"][-1])) / max(float(traj["s_dot"][-1]), 1e-9)
-        return float(abs(r[-1] + float(traj["speed_radial"][-1]) * dt - r[0]))
+        ds = 1.0 - float(traj["s"][-1])
+        sd, v = traj["s_dot"], traj["speed_radial"]
+        if time_scheme == "bdf2":
+            dt = trapezoid_step(ds, float(sd[-1]), float(sd[0]))
+            dr = trapezoid_increment(dt, float(v[-1]), float(v[0]))
+        else:
+            dr = float(v[-1]) * left_step(ds, max(float(sd[-1]), 1e-9))
+        return float(abs(r[-1] + dr - r[0]))
     return float(abs(r[-1] - r[0]))
 
 
@@ -652,25 +744,10 @@ def _expand_step_bounds(step_bounds, path_parameters):
 
 
 def _step_box_active(before, after, step_bounds):
-    """True when any parameter moved to (>= 98% of) its per-solve box edge.
-
-    ``step_bounds`` values may be scalars or per-element vectors (see
-    ``_expand_step_bounds``); elements with a zero delta are ignored.
-    """
-    for name, delta in step_bounds.items():
-        if name not in before or name not in after:
-            continue
-        moved = np.abs(
-            np.asarray(after[name], dtype=float).ravel()
-            - np.asarray(before[name], dtype=float).ravel()
-        )
-        deltas = np.asarray(delta, dtype=float).ravel()
-        if deltas.size == 1:
-            deltas = np.full(moved.size, deltas[0])
-        live = deltas > 0
-        if np.any(moved[live] >= 0.98 * deltas[live]):
-            return True
-    return False
+    """True when any parameter moved to (>= 98% of) its per-solve box edge
+    (awetrim.timeseries.phase.step_box_active; per-element deltas from
+    ``_expand_step_bounds``, zero deltas ignored)."""
+    return step_box_active(before, after, step_bounds)
 
 
 def main(
@@ -685,13 +762,22 @@ def main(
     wind_speed: float = None,
     wind_height: float = None,
     warm_start_csv=None,
+    wind_config: str = None,
+    winch_inertia_mass: float = None,
+    winch_friction=None,
+    winch_drivetrain: bool = False,
+    dynamic: bool = False,
+    tether_inertia: bool = True,
+    n_points: int = None,
 ) -> int:
     """``config_path`` overrides the kite's seed YAML (a variant such as the
     same seed with ``winch_mode: force_law``); ``run_tag`` is appended to the
     output filenames so variants do not overwrite each other. ``wind_speed``
     (m/s at ``wind_height``, default the profile's reference height) replaces
     the profile wind's amplitude, keeping its law (``cycle_kites.override_wind``);
-    the seed must have been generated at the same wind.
+    the seed must have been generated at the same wind. ``wind_config`` (a
+    YAML wind block, ``cycle_kites.load_wind_config``) replaces the profile's
+    wind before that override.
 
     ``warm_start_csv`` is a previous run's optimized trajectory
     (``full_cycle_optimized_<tag>.csv``, on the same node grid as the config):
@@ -699,8 +785,18 @@ def main(
     model that cannot march the start shape (another ROM, say) would fail.
     The baseline is then simulated only for the comparison, and skipped if it
     cannot be trimmed."""
-    global WIND_CONFIG
+    global WIND_CONFIG, QUASI_STEADY, N_POINTS
+    # Node-grid resolution (resolution studies, the --coarse-points pass):
+    # resample the cycle's grid (the spline shape is independent of it); a
+    # warm-start trajectory on another grid is interpolated onto it. Set on
+    # every call, so a second main() in one process does not inherit the first's.
+    N_POINTS = int(n_points) if n_points else None
     configure_kite(kite or KITE_DIR)
+    if wind_config:
+        WIND_CONFIG = load_wind_config(wind_config)
+    QUASI_STEADY = not dynamic
+    if dynamic:
+        print("Dynamic model: kite accelerations (implicit Euler) in the march and the NLP")
     WIND_CONFIG = override_wind(WIND_CONFIG, wind_speed, wind_height)
     print(f"Kite: {KITE_NAME} ({KITE_CONFIG_PATH}); wind: {describe_wind()}")
     if stage_repeats:
@@ -728,6 +824,18 @@ def main(
     else:
         validate_full_cycle_config(reelout_config)
     sim = reelout_config["sim_parameters"]
+    # A seed or continuation file written before the key: every cycle has this rate.
+    sim.setdefault("slow_path_rate", True)
+    if winch_inertia_mass is not None:
+        # Drum + drive inertia reflected onto the tether [kg] (opti_phase).
+        sim["winch_inertia_mass"] = float(winch_inertia_mass)
+    if winch_friction is not None:
+        # Drivetrain friction in the objective: True = system.yaml drums[0],
+        # or a tether-referred (F_c [N], c_v [N s/m]) pair.
+        sim["winch_friction"] = winch_friction
+    if winch_drivetrain:
+        # The system file's drum inertia + friction, in the march and the NLP.
+        sim["winch_drivetrain"] = True
     if N_POINTS:
         _downsample_n_points(reelout_config, N_POINTS)
 
@@ -736,7 +844,14 @@ def main(
     # in place, and the comparison plots need the original to compare against.
     seed_config = copy.deepcopy(reelout_config)
 
-    system_model = create_system_model_from_yaml(yaml_path=KITE_CONFIG_PATH)
+    # The ROM's tether block (lumped, with its inertia by default);
+    # --no-tether-inertia drops the tether's inertial load at the kite.
+    system_model = create_system_model_from_yaml(
+        yaml_path=KITE_CONFIG_PATH,
+        tether_config=(
+            None if tether_inertia else {"model": "rigid_lumped", "inertia": False}
+        ),
+    )
     system_model.wind = build_wind_model(**WIND_CONFIG)
 
     assist = 1.0
@@ -744,14 +859,16 @@ def main(
         system_model=system_model,
         pattern_config=reelout_config,
         start_state=build_start_state(reelout_config),
+        quasi_steady=QUASI_STEADY,
     )
     if warm_start_csv:
         import pandas as pd
 
         trajectory = pd.read_csv(warm_start_csv)
-        cycle._warm_start_trajectory = {
-            name: trajectory[name].to_numpy(dtype=float) for name in trajectory.columns
-        }
+        cycle._warm_start_trajectory = _resample_trajectory(
+            {name: trajectory[name].to_numpy(dtype=float) for name in trajectory.columns},
+            reelout_config["sim_parameters"],
+        )
         cycle._warm_start_source = "optimum"
         print(f"Warm start: stage 1 seeded from {warm_start_csv} ({len(trajectory)} nodes)")
 
@@ -780,7 +897,7 @@ def main(
             print(f"Baseline forward simulation failed: {failure}")
             print(
                 "The fitted initial guess cannot be trimmed over the whole cycle, "
-                f"not even at {max(ROLL_ASSIST_SCALES):g} x the roll gain; re-tune "
+                f"not even at {max(roll_assist.ROLL_ASSIST_SCALES):g} x the roll gain; re-tune "
                 "fit_periodic_cycle_config.py and regenerate the config before "
                 "optimizing."
             )
@@ -830,10 +947,19 @@ def main(
             # trajectories (the ridge is flat in shape and steering; without
             # it the reel-in of a kite steering at its band zigzags).
             sim["reg_fraction"] = REG_FRACTION if target == "power" else 0.0
+            # IPOPT's acceptable-point objective change (Phase.run_opti; 1e-4 default)
+            sim["acceptable_obj_change_tol"] = float(stage.get("acceptable_obj_change_tol", 1e-4))
             repeats = int(stage.get("repeat", 1))
             trust_weight = float(stage.get("trust_region_weight", 0.0))
             warm_start = bool(stage.get("warm_start", False))
-            for rep in range(repeats):
+            # Power and polish stages re-run themselves from where they stopped:
+            # a stall near feasibility resumes from its last iterate, and an
+            # optimum on the step box's edge is solved again with the box
+            # re-centred on it (_recentre_or_resume). The closing stage keeps
+            # its single tight solve.
+            recentre = bool(step_bounds) and stage.get("scale_box", True) is not False
+            rep, previous_power = 0, None
+            while rep < repeats:
                 rep_tag = f" (pass {rep + 1}/{repeats})" if repeats > 1 else ""
                 print(
                     f"\n=== Stage {i + 1}/{len(stages)}: {stage['label']}{rep_tag} ===\n"
@@ -851,9 +977,10 @@ def main(
                     stage_result = cycle.run_simulation_opti(
                         optimization_params=stage["params"],
                         target=target,
-                        max_iter=MAX_ITER,
+                        max_iter=int(stage.get("max_iter") or MAX_ITER),
                         trust_region_weight=trust_weight,
                         warm_start=warm_start,
+                        resume_tolerance=RESUME_TOLERANCE if recentre else None,
                     )
                 except RuntimeError as exc:
                     if _retry_continuation(stages, i):
@@ -869,14 +996,22 @@ def main(
                     aborted = True
                     break
                 if stage_result is None:
-                    if _retry_continuation(stages, i):
+                    if recentre and _resume_stalled(stage, cycle):
+                        repeats += 1
+                        rep += 1
+                        continue
+                    if _retry_continuation(stages, i) or _retry_halved_box(stages, i):
                         retry = True
                         break
                     print(f"Stage {i + 1} failed; stopping (keeping last good config).")
                     aborted = True
                     break
                 result = stage_result
-                res = _closure_residual(result, bool(sim.get("periodic_wrap", False)))
+                res = _closure_residual(
+                    result,
+                    bool(sim.get("periodic_wrap", False)),
+                    sim.get("time_scheme", "euler" if QUASI_STEADY else "bdf2"),
+                )
                 print(
                     f"Stage {i + 1}{rep_tag} done. radial closure = "
                     f"{'n/a' if res is None else f'{res:.2f} m'}"
@@ -898,7 +1033,18 @@ def main(
                 # re-centers the box like the old sequential scheme did).
                 after = _param_snapshot(cycle.pattern_config, step_bounds)
                 box_active = _step_box_active(before, after, expanded_bounds)
-                if box_active and rep == repeats - 1:
+                power = _trajectory_mean_power(result.optimized_trajectory)
+                if power is not None:
+                    print(f"    mean power {power / 1e3:.3f} kW")
+                last = rep == repeats - 1
+                if box_active and last and recentre and _recentre_box(stage, previous_power, power):
+                    repeats += 1
+                    if "step_bounds_full" in stage:
+                        # a halved box got the stage through; the re-centred passes
+                        # move from a converged point and get the full box back
+                        stage["step_bounds"] = step_bounds = stage.pop("step_bounds_full")
+                        print(f"    full step box restored: {step_bounds}")
+                elif box_active and last:
                     print(
                         "    ** WARNING: backstop step box active at the stage "
                         "optimum -- widen step_bounds or add a repeat pass **"
@@ -909,6 +1055,8 @@ def main(
                         "skipping remaining passes"
                     )
                     break
+                previous_power = power
+                rep += 1
             if retry:
                 i -= 1  # the inserted midpoint step runs next
                 continue
@@ -950,6 +1098,12 @@ def main(
         except Exception as exc:
             print(f"(cycle comparison plots unavailable: {exc})")
 
+    if optimize and aborted:
+        # The last good stage's result is written, but it is not the optimum:
+        # a caller (run_cycle_power_curve.py) must not count it as converged.
+        print("Full cycle optimization INCOMPLETE: a stage failed; the files hold "
+              "the last good stage's result")
+        return 2
     print("Full cycle optimization complete")
     return 0
 
@@ -966,7 +1120,7 @@ if __name__ == "__main__":
         "--kite",
         default=DEFAULT_KITE,
         help="Kite folder under data/ (or a path to one) holding system.yaml, "
-        "rom_config.yaml and cycle_profile.yaml (see cycle_kites.py); "
+        "the ROM config it names and cycle_profile.yaml (see cycle_kites.py); "
         f"default {DEFAULT_KITE}",
     )
     parser.add_argument(
@@ -1024,19 +1178,180 @@ if __name__ == "__main__":
         default=None,
         help="Height (m) of --wind-speed (default the profile's height_ref)",
     )
+    parser.add_argument(
+        "--wind-config",
+        dest="wind_config",
+        default=None,
+        help="YAML wind block replacing the profile's wind: (e.g. a jet or a "
+        "veering wind); the seed must be generated at the same wind",
+    )
+    parser.add_argument(
+        "--winch-inertia-mass",
+        type=float,
+        default=None,
+        help="Winch inertia as an equivalent tether mass J/r_drum^2 (kg); the "
+        "drive force T - m dv_r/dt is then held below max_tether_force",
+    )
+    parser.add_argument(
+        "--winch-friction",
+        default=None,
+        help="Charge drivetrain friction in the objective: 'system' for "
+        "system.yaml drums[0], or 'F_c,c_v' tether-referred (N, N s/m)",
+    )
+    parser.add_argument(
+        "--winch-drivetrain",
+        action="store_true",
+        help="Fly the system file's winch drivetrain (drum inertia + friction, "
+        "system.yaml drums[0]) in the forward simulation and the NLP",
+    )
+    parser.add_argument(
+        "--dynamic",
+        action="store_true",
+        help="Kite (and tether) accelerations in the forward march and the NLP "
+        "(implicit, sim_parameters.time_scheme: bdf2 by default) instead of quasi-steady",
+    )
+    parser.add_argument(
+        "--no-tether-inertia",
+        dest="tether_inertia",
+        action="store_false",
+        help="Drop the lumped tether's inertia at the kite (on by default: "
+        "centrifugal, Coriolis and turn terms; with --dynamic also its accelerations)",
+    )
+    parser.add_argument(
+        "--n-points",
+        type=int,
+        default=None,
+        help="Resample the cycle to this many nodes (resolution study); a "
+        "--warm-start on another grid is interpolated onto it",
+    )
+    parser.add_argument(
+        "--coarse-points",
+        type=int,
+        default=None,
+        help="Solve the stages first on this many nodes, then on the full grid "
+        "from that result: the coarse pass finds the pattern (cheap iterations), "
+        "the fine pass refines it. Default: 2 x M (2 nodes per spline control "
+        "interval) for a cold solve, off with --continue-from / --warm-start; 0 "
+        "switches it off. LEI-V3, turn law: 5.5 m/s failed cold on the full grid "
+        "alone and converged with it in 312 s",
+    )
+    parser.add_argument(
+        "--stage-max-iter",
+        type=int,
+        default=None,
+        help="IPOPT iteration cap of the power and polish stages (default "
+        "MAX_ITER); a stage stalled at the cap resumes from its last iterate "
+        "(--max-resumes), so a small cap restarts a crawl sooner",
+    )
+    parser.add_argument(
+        "--max-resumes",
+        type=int,
+        default=None,
+        help=f"Resumes of a stalled power or polish stage (default {MAX_RESUMES})",
+    )
+    parser.add_argument(
+        "--shape-obj-tol",
+        type=float,
+        default=None,
+        help="IPOPT acceptable_obj_change_tol of the shape stage (default 1e-4)",
+    )
+    parser.add_argument(
+        "--polish-obj-tol",
+        type=float,
+        default=None,
+        help="IPOPT acceptable_obj_change_tol of the polish stage (default 1e-4): "
+        "a larger value ends the polish once it only adds fractions of a percent",
+    )
     args = parser.parse_args()
+    if args.shape_obj_tol:
+        STAGES[1]["acceptable_obj_change_tol"] = float(args.shape_obj_tol)
+    if args.polish_obj_tol:
+        STAGES[2]["acceptable_obj_change_tol"] = float(args.polish_obj_tol)
+    if args.stage_max_iter:
+        for stage in STAGES:
+            if stage.get("scale_box", True) is not False:
+                stage["max_iter"] = int(args.stage_max_iter)
+        print(f"Power and polish stages capped at {args.stage_max_iter} iterations")
+    if args.max_resumes is not None:
+        MAX_RESUMES = int(args.max_resumes)
+    if args.winch_friction is not None:
+        args.winch_friction = (
+            True
+            if args.winch_friction == "system"
+            else [float(x) for x in args.winch_friction.split(",")]
+        )
+    warm_start = args.warm_start
+    if warm_start is None and args.continue_from:
+        # The continued run's trajectory seeds stage 1 directly: re-marching
+        # its optimal path at another wind with the seed's force law is what
+        # fails (no root at a node, both steering laws), while the trajectory
+        # itself is a complete, feasible starting point on the same grid.
+        sibling = Path(args.continue_from).with_suffix(".csv")
+        if sibling.is_file():
+            warm_start = str(sibling)
+            print(f"--continue-from: its trajectory {sibling.name} seeds stage 1")
+    common = dict(
+        kite=args.kite,
+        stage_repeats=args.stage_repeats,
+        wind_speed=args.wind_speed,
+        wind_height=args.wind_height,
+        wind_config=args.wind_config,
+        winch_inertia_mass=args.winch_inertia_mass,
+        winch_friction=args.winch_friction,
+        winch_drivetrain=args.winch_drivetrain,
+        dynamic=args.dynamic,
+        tether_inertia=args.tether_inertia,
+    )
+    config_path = args.continue_from or args.config
+    skip_validation = args.continue_from is not None
+    if args.coarse_points is None and not args.no_optimize:
+        # Default: a cold solve takes the coarse pass, a continued one does not
+        # (it starts next to its optimum; the coarse round only adds work).
+        # The coarse grid has 2 nodes per spline control interval.
+        if args.continue_from or args.warm_start:
+            args.coarse_points = 0
+        else:
+            configure_kite(args.kite or KITE_DIR)
+            M = int(load_reelout_config(config_path or CYCLE_CONFIG_PATH)["path_parameters"]["M"])
+            args.coarse_points = 2 * M
+            print(f"Cold solve: coarse pass on {args.coarse_points} nodes (2 x M; --coarse-points 0 "
+                  "switches it off)")
+    if args.coarse_points and not args.no_optimize:
+        # Coarse-to-fine: every stage first on a coarse grid (cheap iterations,
+        # it finds the pattern), then the full grid continues from its optimum
+        # and trajectory -- a refinement from a closed, trimmed point.
+        coarse_tag = f"{args.tag}_coarse" if args.tag else "coarse"
+        print(f"=== Coarse pass: {args.coarse_points} nodes ===")
+        coarse_code = main(
+            run_plots=False, optimize=True, config_path=config_path, run_tag=coarse_tag,
+            skip_validation=skip_validation, step_scale=args.step_scale,
+            warm_start_csv=warm_start, n_points=args.coarse_points, **common,
+        )
+        # appended, not with_suffix: the tag holds dots (wind_5.5at6m, z0_0.0002)
+        coarse = f"{RESULTS_DIR / f'full_cycle_optimized_{wind_tag()}_{coarse_tag}'}"
+        if coarse_code == 0 and Path(coarse + ".yaml").is_file():
+            full_n = args.n_points or int(
+                load_reelout_config(config_path or CYCLE_CONFIG_PATH)["sim_parameters"]["n_points"])
+            print(f"=== Fine pass: {full_n} nodes, from the coarse optimum ===")
+            config_path, skip_validation = coarse + ".yaml", True
+            warm_start, n_points = coarse + ".csv", full_n
+        else:
+            print("Coarse pass did not converge; solving the full grid from the start")
+            n_points = args.n_points
+        # step_scale already scaled the module's stage boxes in the coarse pass
+        step_scale = None
+    else:
+        n_points, step_scale = args.n_points, args.step_scale
     exit_code = main(
         run_plots=args.plot,
         optimize=not args.no_optimize,
-        kite=args.kite,
-        config_path=args.continue_from or args.config,
+        config_path=config_path,
         run_tag=args.tag,
-        skip_validation=args.continue_from is not None,
-        stage_repeats=args.stage_repeats,
-        step_scale=args.step_scale,
-        wind_speed=args.wind_speed,
-        wind_height=args.wind_height,
-        warm_start_csv=args.warm_start,
+        skip_validation=skip_validation,
+        step_scale=step_scale,
+        warm_start_csv=warm_start,
+        n_points=n_points,
+        **common,
     )
     if args.plot:
         import matplotlib.pyplot as plt

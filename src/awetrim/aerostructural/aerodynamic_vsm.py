@@ -33,6 +33,7 @@ from awetrim.aerodynamics.vsm_settings import (
     VSM_SOLVER_DEFAULTS,
     make_vsm_solver,
     vsm_body_kwargs,
+    vsm_body_kwargs_for,
 )
 from VSM.plot_geometry_matplotlib import plot_geometry
 from awetrim.aerodynamics.kcu_drag import KcuDragModel
@@ -223,6 +224,15 @@ def _alpha_stall_from_polar(polar_data: np.ndarray) -> float:
     return math.inf
 
 
+def _panel_polars(body_aero) -> list | None:
+    """VSM's per-panel polar tables, or ``None`` when a panel has none."""
+    panels = getattr(body_aero, "panels", None) or ()
+    polars = [getattr(panel, "panel_polar_data", None) for panel in panels]
+    if not polars or any(polar is None for polar in polars):
+        return None
+    return polars
+
+
 def check_panel_stall(
     alpha_at_ac: np.ndarray,
     panel_polar_data: list,
@@ -231,18 +241,28 @@ def check_panel_stall(
 
     Args:
         alpha_at_ac: Local angle of attack per panel [rad], shape (n_panels,).
-        panel_polar_data: List of polar arrays (one per panel), each shaped
-            (N, 4) with columns [alpha_rad, Cl, Cd, Cm].
+        panel_polar_data: List of polar arrays, ONE PER PANEL (VSM's
+            ``panel.panel_polar_data``), each shaped (N, 4) with columns
+            [alpha_rad, Cl, Cd, Cm]. Not the section polars: a wing has one
+            section more than panels, and panel i lies between sections i and
+            i+1, so pairing panel i with section i shifts the mask by half a
+            panel (asymmetric on a symmetric wing).
 
     Returns:
         stall_mask: Boolean array of shape (n_panels,); True where panel stalls.
+
+    Raises:
+        ValueError: when the number of polars is not the number of panels.
     """
     alpha = np.ravel(alpha_at_ac)
     n = len(alpha)
+    if len(panel_polar_data) != n:
+        raise ValueError(
+            f"check_panel_stall needs one polar per panel: {len(panel_polar_data)} "
+            f"polars for {n} panels (section polars have one more)"
+        )
     stall_mask = np.zeros(n, dtype=bool)
     for i, polar in enumerate(panel_polar_data):
-        if i >= n:
-            break
         alpha_stall = _alpha_stall_from_polar(polar)
         stall_mask[i] = alpha[i] > alpha_stall
     return stall_mask
@@ -301,6 +321,37 @@ def _run_vsm_direct_fallback(body_aero, solver, system_model, current_guess):
         "alpha_at_ac": res.get("alpha_at_ac"),
         "stall_mask": None,
     }
+
+
+#: Largest residual of a Newton trim the coupled loop may step on (see its use below).
+CASADI_INEXACT_RESIDUAL = 0.05
+#: Largest residual of such a trim that may end the coupled loop.
+CASADI_FINAL_RESIDUAL = 5e-3
+
+
+class CasadiTrimFailed(RuntimeError):
+    """Newton found no trim. Not a ValueError, so the direct-solve fallback cannot take
+    it: an untrimmed state must not pass as a trim."""
+
+
+def _is_near_root(results) -> bool:
+    forces = np.asarray(results.get("F_distribution", [np.nan]), dtype=float)
+    return (
+        casadi_trim_residual(results) < CASADI_INEXACT_RESIDUAL
+        and not results.get("at_bound", False)
+        and bool(np.all(np.isfinite(forces)))
+    )
+
+
+def casadi_trim_residual(results) -> float:
+    """The last Newton pass's residual, infinite when the trim reports none."""
+    passes = (results.get("casadi_trim") or {}).get("passes") or [{}]
+    return float(passes[-1].get("residual", np.inf))
+
+
+def trim_may_end_loop(results) -> bool:
+    """False for an inexact Newton trim still too far from its root to be a result."""
+    return not results.get("trim_inexact") or casadi_trim_residual(results) < CASADI_FINAL_RESIDUAL
 
 
 def _solve_trim_casadi(
@@ -367,9 +418,7 @@ def _solve_trim_casadi(
                 VSM_SOLVER_DEFAULTS["artificial_viscosity_factor"],
             )
         ),
-        # Refused inside CasadiTrim when True: the kernels are the
-        # freestream-direction law, so a config asking for the corrected
-        # directions must run the least_squares trims.
+        # The coupled solver's force law, either one (VSM's kernels).
         is_aoa_corrected=bool(
             getattr(solver, "is_aoa_corrected", VSM_SOLVER_DEFAULTS["is_aoa_corrected"])
         ),
@@ -399,7 +448,9 @@ def _solve_trim_casadi(
     # (~0.5 s at 45 panels) is paid once per coupled solve, not per
     # iteration. The attached-first stage swaps polars, so it gets its own
     # entry. Keyed on the system model's identity too (its wind, position and
-    # masses are baked into the graph numerically).
+    # masses are baked into the graph numerically). The trim bounds only clip
+    # the Newton steps, so the pre-loop trim's and the coupled iterations' share
+    # one graph.
     cache = getattr(solver, "_awetrim_casadi_trims", None)
     if cache is None:
         cache = {}
@@ -415,17 +466,16 @@ def _solve_trim_casadi(
         # check and fell back to an untrimmed direct VSM solve (2026-09-15:
         # every coupled iteration of the deep-depower reel-in grid points).
         key = (
-            CasadiTrim.geometry_signature(body_aero),
+            CasadiTrim.geometry_signature(body_aero, options.polar_interpolation),
             dataclasses.astuple(options),
             None if kcu_drag is None else dataclasses.astuple(kcu_drag),
-            tuple(np.asarray(bounds_lower, dtype=float).ravel().tolist()),
-            tuple(np.asarray(bounds_upper, dtype=float).ravel().tolist()),
             tuple(np.asarray(reference_point, dtype=float).ravel().tolist()),
         )
         entry = cache.get(key)
         if entry is not None and entry[0] is system_model:
             trim = entry[1]
             trim.update_geometry(body_aero, center_of_gravity)
+            trim.set_bounds(bounds_lower, bounds_upper)
         else:
             trim = CasadiTrim(
                 body_aero,
@@ -478,10 +528,84 @@ def _solve_trim_casadi(
 
     # Stage 2: the true model, from the caller's seed.
     predictor_converged = bool(results.get("converged", False))
+    # With no circulation to start from, the predictor's solution is the seed:
+    # the cold guess on the true polars can be an asymmetric, unconverged
+    # circulation that Newton does not recover from (a symmetric kite trimmed
+    # asymmetric, then the structure taking it apart). A caller's seed stands.
+    predictor = results if predictor_converged else None
+    cold = gamma_seed is None
+    if cold and predictor is not None:
+        x_guess, gamma_seed = predictor["opt_x"], predictor["gamma_distribution"]
     results, body = run_once()
+    if not results.get("converged", False) and not cold and predictor is not None:
+        # The caller's seed did not take; the attached solution is a second start.
+        x_guess, gamma_seed = predictor["opt_x"], predictor["gamma_distribution"]
+        results, body = run_once()
     results["av_stage"] = "stalled"
     results["attached_predictor_converged"] = predictor_converged
     return results, body
+
+
+def _follow_file_section_order(body_aero, aero_geometry_path) -> bool:
+    """Put the instantiated wing's sections back in the aero file's order.
+
+    ``BodyAerodynamics.instantiate`` chains the file's sections nearest-neighbour
+    from the outermost one. On a curled LEI tip whose outermost section lies
+    INBOARD of its neighbour (by 1 cm on the kite that showed it) that chain swaps the two, and
+    ``initial_polar_data`` -- the refined sections' polars, which every coupled
+    iteration hands back to ``update_from_points`` with the STRUCTURE's edges, in
+    their own +y -> -y order -- then assigns each tip section the other's polar.
+    The sort also warns of a lifting line that "doubles back", which the solved
+    mesh does not.
+
+    The file order (oriented +y end first, as the sort and the structure's ribs)
+    is taken when it is itself a clean lifting line (no quarter-chord reversal)
+    and every file section matches one instantiated section; otherwise VSM's own
+    order stands (unordered user input). The wing then keeps its order
+    (``preserve_section_order``). Returns True when the order changed. A file
+    already in that order (the LEI-V3's) is left exactly as it was.
+    """
+    from awetrim.aerostructural.utils import load_yaml
+
+    wing = body_aero.wings[0]
+    try:
+        sections = load_yaml(Path(aero_geometry_path))["wing_sections"]
+        headers = sections["headers"]
+        le_cols = [headers.index(f"LE_{axis}") for axis in "xyz"]
+        te_cols = [headers.index(f"TE_{axis}") for axis in "xyz"]
+        file_le = np.array([[float(row[c]) for c in le_cols] for row in sections["data"]])
+        file_te = np.array([[float(row[c]) for c in te_cols] for row in sections["data"]])
+    except (OSError, KeyError, TypeError, ValueError) as err:
+        logging.debug("section order: aero file not read (%s); VSM's order kept", err)
+        return False
+    n = len(file_le)
+    if n < 3 or n != len(wing.sections):
+        return False
+    if file_le[0, 1] < file_le[-1, 1]:  # the +y end first
+        file_le, file_te = file_le[::-1], file_te[::-1]
+    quarter_chord = file_le + 0.25 * (file_te - file_le)
+    steps = np.diff(quarter_chord, axis=0)
+    if np.any(np.sum(steps[1:] * steps[:-1], axis=1) < 0.0):
+        return False  # the file itself folds: not an order to impose
+    current = np.array([section.LE_point for section in wing.sections], dtype=float)
+    match = [int(np.argmin(np.linalg.norm(current - point, axis=1))) for point in file_le]
+    if sorted(match) != list(range(n)):
+        return False
+    changed = match != list(range(n))
+    if changed:
+        wing.sections = [wing.sections[i] for i in match]
+    wing.preserve_section_order = True
+    if changed:
+        body_aero._build_panels()
+        logging.info(
+            "aero sections reordered to the file's order (VSM's nearest-neighbour "
+            "chain had moved sections %s): a tip whose outermost section lies "
+            "inboard of its neighbour. A 'Wing sections double back' warning "
+            "VSM logged while building referred to its own chain; the rebuilt "
+            "mesh is checked again",
+            [i for i, m in enumerate(match) if m != i],
+        )
+    return changed
 
 
 def initialize(
@@ -497,8 +621,7 @@ def initialize(
         aero_geometry_path: Path to aerodynamic geometry file.
         config (dict): Main ASKITE configuration dictionary.
         n_panels_aero (int): Number of aerodynamic panels.
-        bridle_path: Optional structure file (awesIO ``structure.yml``; a
-            retired-format file is converted by ``load_structure``), or a
+        bridle_path: Optional structure file (awesIO ``structure.yml``), or a
             loaded :class:`Structure`, whose bridle lines the body carries.
 
     Returns:
@@ -510,8 +633,12 @@ def initialize(
         spanwise_panel_distribution=config["aerodynamic"][
             "spanwise_panel_distribution"
         ],
-        **vsm_body_kwargs(),
+        # + the ML airfoil models' folder when configured (masure_regression)
+        **vsm_body_kwargs_for(config["aerodynamic"]),
     )
+    # The polars must follow the file's (= the structure's) section order, not
+    # VSM's nearest-neighbour chain, which swaps a curled tip's sections.
+    _follow_file_section_order(body_aero, aero_geometry_path)
     # The bridle lines come from the structure (VSM's own bridle_path parse
     # reads only the retired format). The drag law reads one diameter per
     # segment, and the structure stores flat tapes as an AREA-equivalent
@@ -549,7 +676,7 @@ def initialize(
 
     # For QSM, wind speed comes from system model configuration (wind_speed_wind_ref).
     # Kite velocity is computed by the optimizer, so we initialize with wind direction.
-    wind_speed_ref = float(config.get("wind_speed_wind_ref", 6.0))
+    wind_speed_ref = float(config["wind_speed_wind_ref"])
     vel_app = np.array([wind_speed_ref, 0.0, 0.0])
     body_aero.va = vel_app
     wing = body_aero.wings[0]
@@ -669,6 +796,38 @@ def rebuild_bridle_line_system(body_aero, struc_nodes, bridle_line_specs) -> Non
     ]
 
 
+def trim_settings(config) -> dict:
+    """The config's ``quasi_steady_trim`` block (``quasi_steady`` is an alias)."""
+    config = config or {}
+    return config.get("quasi_steady_trim") or config.get("quasi_steady") or {}
+
+
+def trim_bounds(config) -> tuple[np.ndarray, np.ndarray]:
+    """``(lower, upper)`` search bounds of the five trim states.
+
+    The module constants above are the defaults; the config's
+    ``quasi_steady_trim`` block overrides them. Those YAML keys
+    (kite_speed_bounds_ms, roll_bounds_deg, ...) already existed in
+    as_config.yaml and read as if they configured this solve, but nothing
+    consulted them -- so the hard-coded values silently won. That matters for
+    near-stationary states: a kite whose trim speed is below
+    kite_speed_bounds[0] cannot be represented at all, and the optimiser
+    returns a bound-constrained point that is NOT an equilibrium.
+    """
+    qs_cfg = trim_settings(config)
+    bounds = [
+        tuple(qs_cfg.get("kite_speed_bounds_ms", kite_speed_bounds)),
+        tuple(qs_cfg.get("roll_bounds_deg", roll_bounds)),
+        tuple(qs_cfg.get("pitch_bounds_deg", pitch_bounds)),
+        tuple(qs_cfg.get("yaw_bounds_deg", yaw_bounds)),
+        tuple(qs_cfg.get("course_rate_bounds_rad_s", course_rate_bounds)),
+    ]
+    return (
+        np.array([float(b[0]) for b in bounds]),
+        np.array([float(b[1]) for b in bounds]),
+    )
+
+
 def run_vsm_package(
     body_aero,
     solver,
@@ -729,30 +888,9 @@ def run_vsm_package(
     # So we call the underlying setter method directly using the descriptor protocol
     # type(body_aero).va.fset(body_aero, va_vector)
 
-    # Trim search bounds. The module constants above are the defaults; a
-    # ``config`` with a ``quasi_steady`` block overrides them. Those YAML keys
-    # (kite_speed_bounds_ms, roll_bounds_deg, ...) already existed in
-    # as_config.yaml and read as if they configured this solve, but nothing
-    # consulted them -- so the hard-coded values silently won. That matters for
-    # near-stationary states: a kite whose trim speed is below
-    # kite_speed_bounds[0] cannot be represented at all, and the optimiser
-    # returns a bound-constrained point that is NOT an equilibrium.
-    # The kite configs name this block ``quasi_steady_trim``; ``quasi_steady``
-    # is accepted as an alias so either spelling works.
-    _cfg = config or {}
-    qs_cfg = _cfg.get("quasi_steady_trim") or _cfg.get("quasi_steady") or {}
-    speed_b = tuple(qs_cfg.get("kite_speed_bounds_ms", kite_speed_bounds))
-    roll_b = tuple(qs_cfg.get("roll_bounds_deg", roll_bounds))
-    pitch_b = tuple(qs_cfg.get("pitch_bounds_deg", pitch_bounds))
-    yaw_b = tuple(qs_cfg.get("yaw_bounds_deg", yaw_bounds))
-    rate_b = tuple(qs_cfg.get("course_rate_bounds_rad_s", course_rate_bounds))
-
-    bounds_lower = np.array(
-        [speed_b[0], roll_b[0], pitch_b[0], yaw_b[0], rate_b[0]]
-    )
-    bounds_upper = np.array(
-        [speed_b[1], roll_b[1], pitch_b[1], yaw_b[1], rate_b[1]]
-    )
+    qs_cfg = trim_settings(config)
+    bounds_lower, bounds_upper = trim_bounds(config)
+    speed_b = (bounds_lower[0], bounds_upper[0])
     # Trim evaluation cap (opt-in, quasi_steady_trim.max_nfev). Inside a
     # coupled loop a FULLY converged trim on an intermediate geometry is
     # wasted work -- the geometry moves right after. Capping least_squares to
@@ -774,12 +912,13 @@ def run_vsm_package(
     # Which trim solver (quasi_steady_trim.solver, 2026-09-15):
     #   'least_squares' -- the NumPy trims (scipy least_squares over the five
     #                      trim states, a full inner VSM solve per residual
-    #                      evaluation). The default; every stored result.
+    #                      evaluation). Without the key; every result before
+    #                      2026-11-03.
     #   'casadi'        -- awetrim.aerodynamics.trim_casadi: trim states and
     #                      circulations as ONE Newton problem with the exact
     #                      Jacobian. Same physics, no max_nfev (a converged
-    #                      trim per coupled iteration costs ~0.5 s at 45
-    #                      panels, most of it the graph build).
+    #                      trim per coupled iteration costs under 1 s at 135
+    #                      panels, past the one graph build). The LEI-V3 setting.
     trim_solver_name = str(qs_cfg.get("solver", "least_squares")).lower()
     if trim_solver_name not in ("least_squares", "casadi"):
         raise ValueError(
@@ -789,6 +928,14 @@ def run_vsm_package(
     # Newton tolerance of the CasADi trim on its stacked (nondimensional)
     # residual; the NumPy trims' inner loop uses the solver's allowed_error.
     trim_casadi_tolerance = float(qs_cfg.get("casadi_tolerance", 1e-8))
+    # Opt-in rescue (quasi_steady_trim.casadi_fallback, default off): a CasADi
+    # trim that fails (not even near its root) is retried with the least-squares
+    # trim, UNCAPPED, from the same guess, and accepted only if that one
+    # converges -- a genuine trim, never a truncated step (an untrimmed state
+    # must not pass as a trim). Off, a failed Newton raises CasadiTrimFailed as
+    # before. Seen on a new SurfPlan kite (2026-11-12): Newton stuck at
+    # |r| 0.05-1 on a polar corner or a branch change ended the whole run.
+    trim_casadi_fallback = bool(qs_cfg.get("casadi_fallback", False))
 
     # Tether in the trim (opt-in). The default trim is TETHERLESS: its residuals
     # are the tangential force balance only, so the tether is implicitly
@@ -823,6 +970,43 @@ def run_vsm_package(
             "'least_squares'."
         )
 
+    def least_squares_trim(body, max_nfev=trim_max_nfev):
+        if include_tether_in_trim:
+            return solve_vsm_qs_trim_with_williams_tether(
+                kcu_drag=kcu_drag,
+                body_aero=body,
+                center_of_gravity=center_of_gravity,
+                reference_point=reference_point,
+                system_model=system_model,
+                x_guess=current_guess,
+                solver=solver,
+                bounds_lower=bounds_lower,
+                bounds_upper=bounds_upper,
+                include_gravity=include_gravity,
+                tether_model=tether_model,
+                # Warm continuation across coupling iterations: the previous
+                # iteration's converged circulation seeds every inner solve of
+                # this trim. In deep stall a cold-started gamma loop is noisy
+                # enough that least_squares parks on a residual plateau
+                # (qs_cm ~ 3e-2 observed) and burns minutes per aero call; the
+                # fixed per-solve seed removes both while staying FD-smooth.
+                gamma_seed=gamma_seed,
+                max_nfev=max_nfev,
+            )
+        return solve_quasi_steady_state(
+            kcu_drag=kcu_drag,
+            body_aero=body,
+            center_of_gravity=center_of_gravity,
+            reference_point=reference_point,
+            system_model=system_model,
+            x_guess=current_guess,
+            solver=solver,
+            bounds_lower=bounds_lower,
+            bounds_upper=bounds_upper,
+            include_gravity=include_gravity,
+            max_nfev=max_nfev,
+        )
+
     # Primary path: quasi-steady trim solve.
     t_trim_start = time.perf_counter()
     try:
@@ -846,46 +1030,44 @@ def run_vsm_package(
             )
             # A trim on a search bound is reported through ``trim_on_bounds``
             # below (the coupled loop's runaway stop counts it), as with
-            # least_squares, which also returns success there; only a Newton
-            # failure takes the direct-solve fallback.
+            # least_squares, which also returns success there.
             results["success"] = bool(results.get("converged", False))
-        elif include_tether_in_trim:
-            results, body_aero = solve_vsm_qs_trim_with_williams_tether(
-                kcu_drag=kcu_drag,
-                body_aero=body_aero,
-                center_of_gravity=center_of_gravity,
-                reference_point=reference_point,
-                system_model=system_model,
-                x_guess=current_guess,
-                solver=solver,
-                bounds_lower=bounds_lower,
-                bounds_upper=bounds_upper,
-                include_gravity=include_gravity,
-                tether_model=tether_model,
-                # Warm continuation across coupling iterations: the previous
-                # iteration's converged circulation seeds every inner solve of
-                # this trim. In deep stall a cold-started gamma loop is noisy
-                # enough that least_squares parks on a residual plateau
-                # (qs_cm ~ 3e-2 observed) and burns minutes per aero call; the
-                # fixed per-solve seed removes both while staying FD-smooth.
-                gamma_seed=gamma_seed,
-                max_nfev=trim_max_nfev,
-            )
+            if not results["success"] and _is_near_root(results):
+                # Newton cycling just short of the root (a polar corner): good enough
+                # for the structure's next step; trim_may_end_loop decides on the end.
+                logging.warning(
+                    "CasADi trim inexact, |r| %.1e: taken as a step.", casadi_trim_residual(results)
+                )
+                results["success"] = True
+                results["trim_inexact"] = True
+            if not results["success"]:
+                message = (
+                    f"CasADi trim did not converge: {(results.get('casadi_trim') or {}).get('passes')}, "
+                    f"on bounds {results.get('at_bound')}, x {results.get('opt_x')}"
+                )
+                if not trim_casadi_fallback:
+                    raise CasadiTrimFailed(message)
+                logging.warning("%s -- retrying with the least-squares trim", message)
+                casadi_failure = results
+                try:
+                    results, body_aero = least_squares_trim(
+                        copy.deepcopy(body_fallback), max_nfev=None
+                    )
+                except Exception as err:  # never into the direct-solve fallback below
+                    raise CasadiTrimFailed(
+                        message + f"; the least-squares fallback raised {err!r}"
+                    ) from err
+                if not results.get("success", False):
+                    raise CasadiTrimFailed(message + "; the least-squares fallback did not converge")
+                results["trim_fallback"] = "least_squares"
+                results["casadi_trim_failed"] = casadi_failure.get("casadi_trim")
         else:
-            results, body_aero = solve_quasi_steady_state(
-                kcu_drag=kcu_drag,
-                body_aero=body_aero,
-                center_of_gravity=center_of_gravity,
-                reference_point=reference_point,
-                system_model=system_model,
-                x_guess=current_guess,
-                solver=solver,
-                bounds_lower=bounds_lower,
-                bounds_upper=bounds_upper,
-                include_gravity=include_gravity,
-                max_nfev=trim_max_nfev,
-            )
-        if not results.get("success", False) and trim_max_nfev is not None:
+            results, body_aero = least_squares_trim(body_aero)
+        if (
+            not results.get("success", False)
+            and trim_max_nfev is not None
+            and trim_solver_name == "least_squares"  # the cap is scipy's; a Newton failure is a failure
+        ):
             # A capped trim reports success=False (status 0) while it is still
             # mid-convergence -- that partial step IS the point of the cap, so
             # keep it rather than discarding it through the direct-solve
@@ -933,10 +1115,12 @@ def run_vsm_package(
     if is_with_plot:
         plot_vsm_geometry(body_aero)
 
-    # Stall detection: compare local AoA against each panel's polar Cl-peak angle.
+    # Stall detection: compare local AoA against each panel's polar Cl-peak
+    # angle -- the PANEL polars, not initial_polar_data (one per section).
     alpha_at_ac = results.get("alpha_at_ac")
-    if alpha_at_ac is not None and initial_polar_data:
-        stall_mask = check_panel_stall(alpha_at_ac, initial_polar_data)
+    panel_polars = _panel_polars(body_aero)
+    if alpha_at_ac is not None and initial_polar_data and panel_polars is not None:
+        stall_mask = check_panel_stall(alpha_at_ac, panel_polars)
         results["stall_mask"] = stall_mask
         n_stalled = int(stall_mask.sum())
         if n_stalled > 0:
@@ -955,6 +1139,42 @@ def run_vsm_package(
         results["stall_mask"] = None
 
     return np.array(results["F_distribution"]), body_aero, results
+
+
+def vsm_force_and_moment(results, solver, reference_point=None) -> tuple[np.ndarray, np.ndarray]:
+    """``(force, moment)`` of one VSM solve, the moment about ``reference_point``.
+
+    VSM's totals (``BodyAerodynamics.compute_results``: ``Fx/Fy/Fz``,
+    ``Mx/My/Mz``) are in the body's own frame -- the global VSM frame of the
+    body as it stands, i.e. the trim (VSM) frame for a trimmed body. They hold
+    every panel force at its aerodynamic centre plus the panel's 2-D pitching
+    moment, the attached-trailed forces and the bridle-line drag at each
+    segment's midpoint. VSM takes the moment about the SOLVER's
+    ``reference_point`` (``Solver(reference_point=...)``, fixed when the
+    solver is built), NOT about the body's ``reference_point`` (the one the
+    ``va`` setter is given, which only places the rotational inflow
+    ``omega x (r - r0)``). The two coincide in the coupled runs, both the
+    KCU / bridle point (``aerodynamic.reference_point``), but nothing enforces
+    it, so the moment is moved here: ``M_r = M_s + (r_s - r) x F``. (VSM also
+    takes the solver's point as the r0 of the bridle lines' rotational
+    inflow, while the panels use the body's: with body rates and the two
+    points apart, the bridle drag itself is off. Keep them equal.)
+
+    ``reference_point`` defaults to the origin; a solver without a
+    ``reference_point`` attribute is taken to use the origin (VSM's default).
+    A result without the totals (``is_only_f_and_gamma_output``) gives NaN
+    for what it lacks.
+    """
+    r = np.zeros(3) if reference_point is None else np.asarray(reference_point, dtype=float).ravel()
+    if "Fx" not in results:
+        return np.full(3, np.nan), np.full(3, np.nan)
+    force = np.array([results["Fx"], results["Fy"], results["Fz"]], dtype=float)
+    if "Mx" not in results:
+        return force, np.full(3, np.nan)
+    moment = np.array([results["Mx"], results["My"], results["Mz"]], dtype=float)
+    r_solver = getattr(solver, "reference_point", None)
+    r_solver = np.zeros(3) if r_solver is None else np.asarray(r_solver, dtype=float).ravel()
+    return force, moment + np.cross(r_solver - r, force)
 
 
 def run_frozen_geometry_alpha_sweep(
@@ -1008,13 +1228,20 @@ def run_frozen_geometry_alpha_sweep(
             reduction). Pass the anchor's full ``Omega_C`` axis to match the
             trim exactly.
         reference_point: reference point r0 for the rotational inflow
-            ``v_rot(r) = omega x (r - r0)``; defaults to the origin.
+            ``v_rot(r) = omega x (r - r0)``, and the point the returned
+            ``moment`` is taken about; defaults to the origin.
 
     Returns:
         One dict per requested alpha with keys ``alpha`` [rad], ``cl``, ``cd``,
-        ``phi_a`` [rad], ``v_a`` [m/s] and ``success``.  A failed solve yields a
-        row with ``success=False`` and ``nan`` coefficients rather than raising,
-        so one bad angle never aborts the sweep.
+        ``phi_a`` [rad], ``v_a`` [m/s], ``success``, and the 3-vectors
+        ``force`` [N] (VSM's total: panels, attached-trailed legs and
+        bridle-line drag) and ``moment`` [N m] (about ``reference_point``,
+        :func:`vsm_force_and_moment`), both in the body's own (VSM) frame,
+        the frame of the imposed freestream. ``phi_a`` keeps its definition, the
+        roll of the summed PANEL force (``F_distribution``, no bridle drag).
+        A failed solve yields a row with ``success=False`` and ``nan``
+        coefficients and vectors rather than raising, so one bad angle never
+        aborts the sweep.
     """
     # phi_a uses the same force-vector definition as the identification dataset;
     # imported locally to avoid a module-load cycle (mirrors the local import in
@@ -1061,12 +1288,14 @@ def run_frozen_geometry_alpha_sweep(
             cd = float(np.mean(np.asarray(results["cd"], dtype=float)))
             total_force = np.asarray(results["F_distribution"], dtype=float).sum(axis=0)
             phi_a = float(aerodynamic_roll(total_force, va_free, radial_axis))
+            force, moment = vsm_force_and_moment(results, solver, reference_point)
             success = True
         except Exception:
             logging.exception(
                 "Frozen alpha sweep: VSM solve failed at alpha=%.2f deg.", alpha_deg
             )
             cl = cd = phi_a = float("nan")
+            force, moment = np.full(3, np.nan), np.full(3, np.nan)
             success = False
         rows.append(
             {
@@ -1076,6 +1305,8 @@ def run_frozen_geometry_alpha_sweep(
                 "phi_a": phi_a,
                 "v_a": float(va_magnitude),
                 "success": success,
+                "force": force,
+                "moment": moment,
             }
         )
     return rows
@@ -1100,13 +1331,26 @@ def body_centre_panel_axes(body_aero) -> np.ndarray:
     return compute_centre_panel_axes(nodes, np.arange(n), np.arange(n, 2 * n)).axes
 
 
-def run_frozen_alpha_polar_about_trim(
+def run_frozen_alpha_polar_about_trim(body_aero, solver, d_alpha_deg, **kwargs) -> list[dict]:
+    """Rows of :func:`frozen_alpha_polar_and_down_circulation`."""
+    return frozen_alpha_polar_and_down_circulation(body_aero, solver, d_alpha_deg, **kwargs)[0]
+
+
+def down_branch_circulation(body_aero, solver, d_alpha_deg, **kwargs) -> np.ndarray:
+    """The circulation at the trim's own inflow on the DOWN branch: seeding the
+    coupled solve with it puts the state on the realistic stall branch, where a
+    state walked up in angle of attack may have stayed attached past the stall."""
+    return frozen_alpha_polar_and_down_circulation(body_aero, solver, d_alpha_deg, **kwargs)[1]
+
+
+def frozen_alpha_polar_and_down_circulation(
     body_aero,
     solver,
     d_alpha_deg,
     *,
     body_axes: np.ndarray | None = None,
-) -> list[dict]:
+    gamma_trim: np.ndarray | None = None,
+) -> tuple[list[dict], np.ndarray | None]:
     """Angle-of-attack polar of a TRIMMED body on its frozen shape.
 
     ``body_aero`` is the body a trim returned (``coupled_solver.main``'s
@@ -1120,9 +1364,13 @@ def run_frozen_alpha_polar_about_trim(
     trim's own aerodynamics: compare its force with the trim's
     ``total_aero_force_vec`` to check the polar is about the right state.
 
-    The solves march outward from ``d_alpha = 0`` in both directions, each
-    seeded with its neighbour's circulation, and land on the attached solution
-    whenever one exists (``solve_vsm_attached_first``, as the trims do).
+    The circulation problem is hysteretic near stall: marching up in alpha stays
+    attached far past the stall of the same wing marched down (LEI-V3, 1.40 m:
+    C_L max 1.46 at 16 deg up, 1.15 at 10 deg down), and the stall that agrees
+    with reality is the DOWN branch. So the solves march up from ``d_alpha = 0``
+    to the largest increment, each seeded with its neighbour's circulation, only
+    to get past the stall, and then down to the smallest: every row but the 0 one
+    is of the march down. The 0 row is the trim's own solve.
 
     Args:
         body_aero: the trimmed VSM body (not modified; a copy is solved).
@@ -1130,14 +1378,23 @@ def run_frozen_alpha_polar_about_trim(
         d_alpha_deg: angle-of-attack increments [deg]; 0 is added if absent.
         body_axes: FRD rows in the body's frame; default
             :func:`body_centre_panel_axes` of ``body_aero``.
+        gamma_trim: the trim's circulation. The 0 step is then one plain VSM
+            solve seeded with it, which returns the trim's own force; a cold
+            one can land on another solution of the same inflow (~1 % lower
+            force on the LEI-V3), and the polar would not be about the trim.
 
     Returns:
-        One dict per increment, sorted by it: ``d_alpha_deg``,
+        ``(rows, gamma_down)``, ``gamma_down`` the march down's circulation at
+        ``d_alpha = 0``. ``rows``: one dict per increment, sorted by it: ``d_alpha_deg``,
         ``alpha_body_deg`` (FRD angle of attack of the freestream),
-        ``va_world`` and ``force_world`` (VSM wing force, bridle-line drag
-        included when the body carries the bridle) as 3-vectors in the body's
-        frame, ``gamma_converged`` and ``av_stage``. A failed solve gives NaN
-        forces and ``gamma_converged`` False instead of raising.
+        ``va_world``, ``force_world`` (VSM wing force, bridle-line drag
+        included when the body carries the bridle) and ``moment_world`` (its
+        moment about the body's inflow reference point ``r0``, the trim's
+        moment reference, the KCU / bridle point in the coupled runs; see
+        :func:`vsm_force_and_moment`) as 3-vectors in the body's frame (the
+        trim (VSM) frame of ``total_aero_force_vec`` / ``aero_moment_vec``),
+        ``gamma_converged`` and ``av_stage``. A failed solve gives NaN
+        forces and moments and ``gamma_converged`` False instead of raising.
     """
     import inspect
 
@@ -1165,7 +1422,7 @@ def run_frozen_alpha_polar_about_trim(
     steps = np.unique(steps)
     body = copy.deepcopy(body_aero)
 
-    def solve_at(d_alpha, seed):
+    def solve_at(d_alpha, seed, plain=False):
         alpha = alpha0 + np.deg2rad(d_alpha)
         v_new = speed * np.array(
             [np.cos(alpha) * np.cos(beta0), np.sin(beta0), np.sin(alpha) * np.cos(beta0)]
@@ -1176,32 +1433,340 @@ def run_frozen_alpha_polar_about_trim(
                 body, va, body_rates=rate, body_axis=axis,
                 reference_point=r0, rates_in_body_frame=True,
             )
-            res = solve_vsm_attached_first(solver, body, seed, accepts_seed=accepts_seed)
-            force = np.array([res["Fx"], res["Fy"], res["Fz"]], dtype=float)
+            res = (
+                solver.solve(body, gamma_distribution=np.array(seed, dtype=float)) if plain
+                else solve_vsm_attached_first(solver, body, seed, accepts_seed=accepts_seed)
+            )
+            force, moment = vsm_force_and_moment(res, solver, r0)
             converged = bool(res.get("gamma_converged", True))
             gamma = res.get("gamma_distribution")
             stage = res.get("av_stage")
         except Exception:
             logging.exception("Frozen polar: VSM solve failed at d_alpha=%.2f deg.", d_alpha)
             force, converged, gamma, stage = np.full(3, np.nan), False, None, None
+            moment = np.full(3, np.nan)
         row = {
             "d_alpha_deg": float(d_alpha),
             "alpha_body_deg": float(np.rad2deg(alpha)),
             "va_world": va,
             "force_world": force,
+            "moment_world": moment,
             "gamma_converged": converged,
             "av_stage": stage,
         }
         return row, (gamma if converged else seed)
 
     rows = {}
-    centre, centre_gamma = solve_at(0.0, None)
+    centre, seed = solve_at(0.0, gamma_trim, plain=gamma_trim is not None)
+    for d_alpha in steps[steps > 0.0]:
+        rows[float(d_alpha)], seed = solve_at(float(d_alpha), seed, plain=True)
+    gamma_down = seed if steps.max() == 0.0 else None
+    for d_alpha in steps[steps < steps.max()][::-1]:
+        rows[float(d_alpha)], seed = solve_at(float(d_alpha), seed, plain=True)
+        if d_alpha == 0.0:
+            gamma_down = seed
     rows[0.0] = centre
-    for branch in (steps[steps > 0.0], steps[steps < 0.0][::-1]):
-        seed = centre_gamma
-        for d_alpha in branch:
-            rows[float(d_alpha)], seed = solve_at(float(d_alpha), seed)
-    return [rows[float(d)] for d in steps]
+    return [rows[float(d)] for d in steps], gamma_down
+
+
+# ───────────────────────────────── frozen-geometry perturbations (6-DOF tables)
+@dataclasses.dataclass(frozen=True)
+class AnchorInflow:
+    """The inflow of a trimmed body, in its centre-panel FRD axes.
+
+    ``axes``: FRD rows in the body's (trim) frame. ``r0``: the inflow and
+    moment reference point (the KCU / bridle point of the trim). ``alpha``,
+    ``beta`` [rad] and ``speed`` [m/s] are those of the AIR-RELATIVE KITE
+    velocity at ``r0``, ``u = -va``: ``alpha = atan2(u_z, u_x)``, ``beta =
+    asin(u_y / |u|)`` in FRD, so ``beta > 0`` is a kite slipping to starboard
+    (the relative wind from its right). ``omega_body``: the trim's own
+    angular velocity (the course frame's transport rate) in FRD [rad/s].
+    """
+
+    axes: np.ndarray
+    r0: np.ndarray
+    speed: float
+    alpha: float
+    beta: float
+    omega_body: np.ndarray
+
+    @classmethod
+    def of(cls, body_aero, body_axes=None, reference_point=None) -> "AnchorInflow":
+        from awetrim.aerodynamics.apparent_wind import inflow_state_of
+
+        va0, omega, r0 = inflow_state_of(body_aero)
+        if va0 is None:
+            raise ValueError("body_aero carries no single freestream va to perturb.")
+        axes = body_centre_panel_axes(body_aero) if body_axes is None else np.asarray(body_axes, float)
+        u = axes @ (-np.asarray(va0, dtype=float))
+        speed = float(np.linalg.norm(u))
+        return cls(
+            axes=axes,
+            r0=np.asarray(r0 if reference_point is None else reference_point, dtype=float).ravel(),
+            speed=speed,
+            alpha=float(np.arctan2(u[2], u[0])),
+            beta=float(np.arcsin(np.clip(u[1] / speed, -1.0, 1.0))),
+            omega_body=axes @ np.asarray(omega, dtype=float).ravel(),
+        )
+
+    def inflow(self, d_alpha_deg=0.0, d_beta_deg=0.0, d_rates_hat=(0.0, 0.0, 0.0), *,
+               ref_lengths, speed=None):
+        """``(va, omega, alpha, beta, rates_hat)`` of a perturbation: the
+        freestream ``va`` and angular velocity ``omega`` in the trim frame,
+        the absolute FRD ``alpha``, ``beta`` [rad] and ``(p_hat, q_hat,
+        r_hat)`` (the trim's own rates plus ``d_rates_hat``). ``speed``
+        replaces ``|v_a|`` (default: the anchor's)."""
+        speed = self.speed if speed is None else float(speed)
+        alpha = self.alpha + np.deg2rad(float(d_alpha_deg))
+        beta = self.beta + np.deg2rad(float(d_beta_deg))
+        u = speed * np.array(
+            [np.cos(alpha) * np.cos(beta), np.sin(beta), np.sin(alpha) * np.cos(beta)]
+        )
+        scale = 2.0 * speed / np.array([float(ref_lengths[0]), float(ref_lengths[1]), float(ref_lengths[0])])
+        omega_body = self.omega_body + np.asarray(d_rates_hat, dtype=float).ravel() * scale
+        return (
+            -(self.axes.T @ u),
+            self.axes.T @ omega_body,
+            float(alpha),
+            float(beta),
+            omega_body / scale,
+        )
+
+
+def _solver_about(solver, reference_point, gamma_loop_type=None):
+    """``solver``, or a shallow copy whose moment reference point is
+    ``reference_point``: VSM takes the moments AND the bridle lines'
+    rotational inflow about the solver's point (:func:`vsm_force_and_moment`),
+    so the two must be the body's. ``gamma_loop_type`` (None: the solver's
+    own) selects VSM's circulation loop of the copy."""
+    current = getattr(solver, "reference_point", None)
+    moves = current is not None and not np.allclose(
+        np.asarray(current, dtype=float), reference_point
+    )
+    relooped = gamma_loop_type is not None and gamma_loop_type != getattr(
+        solver, "gamma_loop_type", None
+    )
+    if not (moves or relooped):
+        return solver
+    moved = copy.copy(solver)
+    if moves:
+        moved.reference_point = np.asarray(reference_point, dtype=float).copy()
+    if relooped:
+        moved.gamma_loop_type = str(gamma_loop_type)
+    return moved
+
+
+def _set_inflow(body, va, omega, r0) -> None:
+    rate = float(np.linalg.norm(omega))
+    axis = omega / rate if rate > 1e-12 else np.array([0.0, 0.0, -1.0])
+    type(body).va.fset(
+        body, va, body_rates=rate, body_axis=axis, reference_point=r0,
+        rates_in_body_frame=True,
+    )
+
+
+def _solve_perturbed(body, solver, anchor: AnchorInflow, point, seed, *, ref_lengths,
+                     accepts_seed: bool, speed=None) -> tuple[dict, np.ndarray | None]:
+    """One frozen solve of ``body`` (modified in place) at ``point`` =
+    ``(d_alpha_deg, d_beta_deg, d_rates_hat)``. ``(row, gamma)``; a failed
+    solve gives NaN loads and ``gamma_converged`` False, and returns the seed."""
+    from awetrim.aerodynamics.vsm_quasi_steady import solve_vsm_attached_first
+
+    d_alpha, d_beta, d_rates = point
+    va, omega, alpha, beta, hats = anchor.inflow(
+        d_alpha, d_beta, d_rates, ref_lengths=ref_lengths, speed=speed
+    )
+    nan3 = np.full(3, np.nan)
+    try:
+        _set_inflow(body, va, omega, anchor.r0)
+        res = (
+            solver.solve(body, gamma_distribution=np.array(seed, dtype=float))
+            if seed is not None
+            else solve_vsm_attached_first(solver, body, None, accepts_seed=accepts_seed)
+        )
+        force, moment = vsm_force_and_moment(res, solver, anchor.r0)
+        converged = bool(res.get("gamma_converged", True)) and bool(
+            np.all(np.isfinite(force)) and np.all(np.isfinite(moment))
+        )
+        gamma, stage = res.get("gamma_distribution"), res.get("av_stage")
+    except Exception:
+        logging.exception(
+            "Frozen perturbation: VSM solve failed at d_alpha=%.2f, d_beta=%.2f deg, "
+            "d_rates_hat=%s.", d_alpha, d_beta, d_rates,
+        )
+        force, moment, converged, gamma, stage = nan3, nan3, False, None, None
+    row = {
+        "d_alpha_deg": float(d_alpha),
+        "d_beta_deg": float(d_beta),
+        "d_p_hat": float(d_rates[0]), "d_q_hat": float(d_rates[1]), "d_r_hat": float(d_rates[2]),
+        "alpha_deg": float(np.rad2deg(alpha)),
+        "beta_deg": float(np.rad2deg(beta)),
+        "p_hat": float(hats[0]), "q_hat": float(hats[1]), "r_hat": float(hats[2]),
+        "v_a": float(anchor.speed if speed is None else speed),
+        "va_world": va,
+        "omega_world": omega,
+        "force_world": force,
+        "moment_world": moment,
+        "force_body": anchor.axes @ force,
+        "moment_body": anchor.axes @ moment,
+        "gamma_converged": converged,
+        "av_stage": stage,
+    }
+    return row, (gamma if converged and gamma is not None else seed)
+
+
+def _accepts_seed(solver) -> bool:
+    import inspect
+
+    try:
+        return "gamma_distribution" in inspect.signature(solver.solve).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def frozen_geometry_perturbation(
+    body_aero,
+    solver,
+    *,
+    d_alpha_deg: float = 0.0,
+    d_beta_deg: float = 0.0,
+    rates_hat=(0.0, 0.0, 0.0),
+    ref_lengths,
+    body_axes: np.ndarray | None = None,
+    gamma_trim: np.ndarray | None = None,
+    reference_point: np.ndarray | None = None,
+    speed: float | None = None,
+    gamma_loop_type: str | None = None,
+) -> dict:
+    """Loads of a TRIMMED body on its frozen shape at a perturbed inflow.
+
+    ``body_aero`` is the body a trim returned (trimmed attitude, deformed
+    shape, the trim's inflow set; not modified, a copy is solved). The
+    perturbation is taken in the anchor's centre-panel FRD axes
+    (``body_axes``, default :func:`body_centre_panel_axes`), on the
+    air-relative kite velocity at the inflow reference point r0 (the KCU):
+
+    * ``|v_a|`` is kept (``speed`` overrides it, for comparing with another
+      state), the angle of attack and side slip become ``alpha0 +
+      d_alpha_deg`` and ``beta0 + d_beta_deg`` (:class:`AnchorInflow`:
+      ``alpha = atan2(w, u)``, ``beta = asin(v / |v_a|)``, ``beta > 0`` = the
+      relative wind from the right);
+    * the angular velocity is the trim's own (the course frame's transport
+      rate) plus ``rates_hat = (dp_hat, dq_hat, dr_hat)`` scaled by
+      ``p_hat = b p / 2 v_a``, ``q_hat = c q / 2 v_a``, ``r_hat = b r / 2 v_a``
+      with ``ref_lengths = (b, c)``, imposed as VSM's rotational inflow
+      ``-omega x (r - r0)``;
+    * the solver and the body both take r0 as their reference point
+      (:func:`_solver_about`), so the moment is about the KCU and the bridle
+      lines see the same rotational inflow as the panels;
+    * ``gamma_loop_type`` (None: the solver's own) selects VSM's circulation
+      loop for these solves, e.g. ``"casadi_newton"`` (exact-Jacobian Newton,
+      AV included), which converges near the stall where ``"anderson"``
+      limit-cycles; the solver passed is not modified.
+
+    One VSM solve on the unchanged geometry (no re-trim, no structural
+    re-solve), seeded with ``gamma_trim`` when given (attached-first cold
+    start otherwise). For several points use
+    :func:`frozen_perturbation_march`, which seeds each solve from its
+    neighbour and walks the stall the way the polar does.
+
+    Returns a dict: the increments ``d_alpha_deg``, ``d_beta_deg``,
+    ``d_p_hat``, ``d_q_hat``, ``d_r_hat``; the absolute ``alpha_deg``,
+    ``beta_deg``, ``p_hat``, ``q_hat``, ``r_hat`` and ``v_a``; ``va_world``
+    and ``omega_world`` (the imposed freestream and angular velocity, trim
+    frame); ``force_world`` / ``moment_world`` (VSM total, bridle-line drag
+    included, about r0, trim frame) and ``force_body`` / ``moment_body``
+    (the same in the anchor's FRD axes); ``gamma_converged`` and
+    ``av_stage``. A failed solve gives NaN loads and ``gamma_converged``
+    False instead of raising.
+    """
+    anchor = AnchorInflow.of(body_aero, body_axes, reference_point)
+    solver = _solver_about(solver, anchor.r0, gamma_loop_type)
+    body = copy.deepcopy(body_aero)
+    row, _ = _solve_perturbed(
+        body, solver, anchor, (d_alpha_deg, d_beta_deg, tuple(rates_hat)), gamma_trim,
+        ref_lengths=ref_lengths, accepts_seed=_accepts_seed(solver), speed=speed,
+    )
+    return row
+
+
+def frozen_perturbation_march(
+    body_aero,
+    solver,
+    points,
+    *,
+    ref_lengths,
+    body_axes: np.ndarray | None = None,
+    gamma_trim: np.ndarray | None = None,
+    reference_point: np.ndarray | None = None,
+    gamma_loop_type: str | None = None,
+) -> list[dict]:
+    """:func:`frozen_geometry_perturbation` at many ``points``, in order.
+
+    ``points``: ``(d_alpha_deg, d_beta_deg, (dp_hat, dq_hat, dr_hat))``
+    tuples. They are solved along LINES of fixed ``(d_beta, rates)``, each
+    marched in angle of attack as the frozen polar is
+    (:func:`frozen_alpha_polar_and_down_circulation`): its ``d_alpha = 0``
+    first, then up to the line's largest increment, then down to its
+    smallest; every row but the 0 one is of the march down (the realistic
+    stall branch). A line without a 0 point still starts there (that solve is
+    not reported). A line's 0 solve is seeded from the nearest line already
+    solved with the same rates and side-slip sign and a smaller ``|d_beta|``
+    (side slip marched outward), else from the zero-rate line at the same
+    ``d_beta``, else from ``gamma_trim``.
+
+    ``gamma_loop_type``: as :func:`frozen_geometry_perturbation`.
+
+    Returns one row per point, in the order given (see
+    :func:`frozen_geometry_perturbation` for the keys).
+    """
+    anchor = AnchorInflow.of(body_aero, body_axes, reference_point)
+    solver = _solver_about(solver, anchor.r0, gamma_loop_type)
+    accepts_seed = _accepts_seed(solver)
+    body = copy.deepcopy(body_aero)
+
+    def key_of(point):
+        _d_alpha, d_beta, rates = point
+        return float(d_beta), tuple(float(r) for r in np.asarray(rates, dtype=float).ravel())
+
+    points = [(float(p[0]), float(p[1]), tuple(float(r) for r in np.ravel(p[2]))) for p in points]
+    lines: dict[tuple, set] = {}
+    for point in points:
+        lines.setdefault(key_of(point), set()).add(point[0])
+    order = sorted(lines, key=lambda k: (any(k[1]), abs(k[0]), np.sign(k[0])))
+    centre_gamma: dict[tuple, np.ndarray | None] = {}
+    solved: dict[tuple, dict] = {}
+
+    def seed_for(key):
+        d_beta, rates = key
+        same = [k for k in centre_gamma if k[1] == rates and np.sign(k[0]) in (0.0, np.sign(d_beta))
+                and abs(k[0]) < abs(d_beta)]
+        if same:
+            return centre_gamma[max(same, key=lambda k: abs(k[0]))]
+        if (d_beta, (0.0, 0.0, 0.0)) in centre_gamma:
+            return centre_gamma[(d_beta, (0.0, 0.0, 0.0))]
+        return gamma_trim
+
+    for key in order:
+        d_beta, rates = key
+        steps = np.unique(np.append(np.array(sorted(lines[key])), 0.0))
+
+        def solve(d_alpha, seed, _key=key):
+            return _solve_perturbed(
+                body, solver, anchor, (float(d_alpha), _key[0], _key[1]), seed,
+                ref_lengths=ref_lengths, accepts_seed=accepts_seed,
+            )
+
+        centre, seed = solve(0.0, seed_for(key))
+        centre_gamma[key] = seed
+        for d_alpha in steps[steps > 0.0]:
+            row, seed = solve(d_alpha, seed)
+            solved[(float(d_alpha), d_beta, rates)] = row
+        for d_alpha in steps[steps < steps.max()][::-1]:
+            row, seed = solve(d_alpha, seed)
+            solved[(float(d_alpha), d_beta, rates)] = row
+        solved[(0.0, d_beta, rates)] = centre
+    return [solved[p] for p in points]
 
 
 def plot_aero_forces_with_frames(

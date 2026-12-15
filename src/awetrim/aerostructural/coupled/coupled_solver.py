@@ -31,6 +31,7 @@ from ..billow import structural_billow
 from ..wireframe import structural_wireframe
 from ..convergence import remaining_drift  # noqa: F401  (re-exported)
 from ..convergence import (
+    actuation_record,
     check_convergence,
     force_settle_state,
     relative_residual_norm,
@@ -314,6 +315,19 @@ def _rotation_from_euler_deg(angle_deg):
     return np.asarray(basis, dtype=float).T
 
 
+def _trim_apparent_wind(results_aero, vel_app) -> np.ndarray:
+    """The trim's apparent wind (VSM frame), ``vel_app`` when it has none.
+
+    ``va_vel_world`` is the apparent wind in the VSM frame despite its name
+    (see :func:`_bridle_line_drag`); ``vel_app`` is the freestream frozen at
+    ``initialize``, the fallback for a result that lacks it.
+    """
+    va = np.asarray(results_aero.get("va_vel_world", vel_app), dtype=float)
+    if va.shape != (3,) or not np.all(np.isfinite(va)) or np.linalg.norm(va) <= 0.0:
+        va = np.asarray(vel_app, dtype=float)
+    return va
+
+
 def _bridle_line_drag(
     config, struc_nodes, bridle_connectivity_arr, bridle_diameter_arr,
     results_aero, vel_app,
@@ -349,9 +363,7 @@ def _bridle_line_drag(
     """
     if not config["is_with_aero_bridle"]:
         return np.zeros((len(struc_nodes), 3))
-    va = np.asarray(results_aero.get("va_vel_world", vel_app), dtype=float)
-    if va.shape != (3,) or not np.all(np.isfinite(va)) or np.linalg.norm(va) <= 0.0:
-        va = np.asarray(vel_app, dtype=float)
+    va = _trim_apparent_wind(results_aero, vel_app)
     return aerodynamic_bridle_line_drag.main(
         struc_nodes,
         bridle_connectivity_arr,
@@ -912,6 +924,16 @@ def main(
     tracking_data["trim_state"][0] = np.ravel(results_aero["opt_x"])[:5]
     tracking_data["steering_half_difference"][0] = steering_half_difference
 
+    # Opt-in (quasi_steady_trim.gamma_continuation): every loop trim starts from
+    # the previous iteration's converged circulation, as the wireframe driver's
+    # loop always has (coupled_solver_qsm, since 2026-08-18). Without it each
+    # trim starts from a cold VSM solve, which picks the stall branch of a panel
+    # near its fold afresh every iteration: on a kite with two trim roots there
+    # the loop cycles between them and never converges.
+    gamma_continuation = bool(
+        aerodynamic_vsm.trim_settings(config).get("gamma_continuation", False)
+    )
+
     # # TODO: debuggin here
     # # print out the cp locations as % of le to te for debugging purposes
     # alpha_arr = np.array(results_aero["alpha_at_ac"]).ravel()
@@ -1149,6 +1171,11 @@ def main(
                     struc_nodes=struc_nodes,
                     bridle_line_specs=bridle_line_specs,
                     config=config,
+                    gamma_seed=(
+                        results_aero.get("gamma_distribution")
+                        if gamma_continuation
+                        else None
+                    ),
                 )
             )
             end_time_aero_model = time.time()
@@ -1350,6 +1377,15 @@ def main(
                 )
                 is_convergence = False
 
+            ### TRIM GATE: an inexact trim is a step, not a result
+            if is_convergence and not aerodynamic_vsm.trim_may_end_loop(results_aero):
+                logging.info(
+                    "residual below the gate at iteration %d but the trim is inexact "
+                    "(|r| %.1e); held",
+                    i, aerodynamic_vsm.casadi_trim_residual(results_aero),
+                )
+                is_convergence = False
+
             ### STEERING SETTLE (see steering_settle_course_rate_tol)
             if course_rate_since_step is not None:
                 course_rate_since_step.append(float(results_aero["opt_x"][4]))
@@ -1449,7 +1485,11 @@ def main(
     ######################################################################
     # print out the geometric angle of attack of the mid panel
     mid_idx = len(body_aero.panels) // 2
-    angle = aerodynamic_vsm.mid_span_chord_angle_of_attack(body_aero, vel_app)
+    # At the trim's apparent wind, not vel_app (the freestream frozen at
+    # initialize), as the wireframe driver prints it.
+    angle = aerodynamic_vsm.mid_span_chord_angle_of_attack(
+        body_aero, _trim_apparent_wind(results_aero, vel_app)
+    )
 
     print(f"alpha = {np.degrees(angle):.2f}° (va vs mid-span chord)")
     print(
@@ -1482,6 +1522,23 @@ def main(
     # speed needs: opt_x[0] is the tangential (kite) speed and opt_x[4] the
     # course rate, the same entries vsm_quasi_steady reports them as.
     _opt_x = np.asarray(results_aero.get("opt_x", []), dtype=float).ravel()
+    actuation = actuation_record(
+        power_tape_final_extension=power_tape_final_extension,
+        power_tape_reached=(
+            _current_power_tape_length(
+                config, power_tape_index, psystem, billow_structure, kite_connectivity_arr
+            )
+            - initial_length_power_tape
+            if initial_length_power_tape is not None
+            else float("nan")
+        ),
+        steering_tape_final_extension=(
+            steering_tape_final_extension if is_steering_active else None
+        ),
+        steering_walk_finished=is_steering_finalized,
+        steering_half_difference=steering_half_difference,
+        exit_reason=exit_reason,
+    )
     meta = {
         "speed_tangential": float(_opt_x[0]) if _opt_x.size else float("nan"),
         "roll_body_deg": float(_opt_x[1]) if _opt_x.size > 1 else float("nan"),
@@ -1515,6 +1572,11 @@ def main(
         # measures, and the gate in whichever one residual_tol_is_relative
         # says, so a stored run states what "converged" meant.
         "exit_reason": exit_reason,
+        # The commanded tapes against what the walk reached: a run that ends
+        # (max_iter, stagnated) before its walk has arrived is a result at
+        # ANOTHER command, and says so (convergence.actuation_record).
+        **actuation,
+        "trim_inexact": bool(results_aero.get("trim_inexact", False)),
         "residual_final_n": float(f_residual_norm_n),
         "residual_relative": float(f_residual_relative),
         "tether_force_resultant": float(force_reference),
