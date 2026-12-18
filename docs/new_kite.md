@@ -16,9 +16,7 @@ and the results.
 | 4 | Pumping-cycle trajectory optimisation with the ROM | `examples/4_trajectory_optimization/` |
 | 5 | Validation against flight data | `examples/5_flight_data/` |
 
-Some settings this guide recommends exist only on open pull requests. They are
-marked **(PR #n)** below; until those PRs are merged into `develop`, run from a
-branch that contains them.
+The settings this guide recommends need AWETrim v1.1.0 or later.
 
 ## Getting started
 
@@ -66,14 +64,14 @@ its files and change them one by one.
    `prof_1.dat` (centre) ... `prof_N.dat` (tip).
 2. **Aerodynamic geometry.** Run [SurfplanAdapter](https://github.com/jellepoland/SurfplanAdapter)
    on the export. Check that the struts sit on the right ribs (fixed in
-   SurfplanAdapter PR #33) and whether the wing tip folds back: VSM then warns
-   that the lifting line reverses direction. On a tip that curls inward, VSM's
-   section chain can swap the two outer sections and their polars; with **PR #75**
-   AWETrim keeps the file's order and says so in the log.
+   SurfplanAdapter PR #33, still open) and whether the wing tip folds back: VSM
+   then warns that the lifting line reverses direction. On a tip that curls
+   inward, VSM's section chain can swap the two outer sections and their polars;
+   AWETrim then keeps the file's order and says so in the log.
 3. **Airfoil polars.** For LEI sections, Masure's regression model was the best
    available choice for the Hydra (models on Zenodo,
    [10.5281/zenodo.16925759](https://doi.org/10.5281/zenodo.16925759)). Either pass
-   the model folder to VSM (`aerodynamics.ml_models_dir`, **PR #75**) or tabulate
+   the model folder to VSM (`aerodynamics.ml_models_dir`) or tabulate
    one polar CSV per section at its own Reynolds number. Check the sections that
    lie outside the model's training range, typically the tip.
 4. **Structure.** SurfplanAdapter's structural output is in the old PSM format,
@@ -113,16 +111,25 @@ These were needed for the Hydra. They are options, not defaults: set them in the
 kite's `as_config.yaml`, or in the `overrides` of `identification.yaml` for the
 sweep.
 
-| Setting | Why | Needs |
-|---------|-----|-------|
-| `structure.billow.tube_fit_min_diameter: 0.1` | Breukels' tube law is unphysical for tubes thinner than about 0.083 m | **PR #74** |
-| `coupling.trim.casadi_fallback: true` | A CasADi trim that ends just above its tolerance no longer aborts the run | **PR #75** |
-| `coupling.trim.gamma_continuation: true` | Each loop trim starts from the previous circulation, so a panel on its stall fold does not jump between two solutions | **PR #76** |
-| `coupling.loop.is_with_aitken_relaxation: false`, `relaxation_factor: 0.6` | Aitken relaxation limit-cycled on the rigid pitch mode about the KCU; on the LEI-V3 the fixed factor gives the same answers in 3.2x fewer iterations | develop |
-| `aerodynamics.spanwise_panel_distribution: split_provided` | With irregular rib spacing, `uniform` re-meshes the panels and lays their loads on the wrong canopy strips | develop |
-| `aerodynamics.n_aero_panels_per_struc_section: 2`, `gamma_loop_type: base`, `coupling.loop.max_iter: 300` | Mesh and iteration limit of all Hydra runs | develop |
-| `canopy_stiffness`, `canopy_thickness` | Use the kite's own cloth; the LEI-V3's heavier cloth slows convergence | develop |
-| `coupling.is_with_forcing_symmetry` | Only for really symmetric cases: no gravity at chi = 90 deg, zero elevation, azimuth and steering | develop |
+| Setting | Why |
+|---------|-----|
+| `coupling.trim.casadi_fallback: true` | A CasADi trim that ends just above its tolerance no longer aborts the run |
+| `coupling.trim.gamma_continuation: true` | Each loop trim starts from the previous circulation, so a panel on its stall fold does not jump between two solutions |
+| `coupling.loop.is_with_aitken_relaxation: false`, `relaxation_factor: 0.6` | Aitken relaxation limit-cycled on the rigid pitch mode about the KCU; on the LEI-V3 the fixed factor gives the same answers in 3.2x fewer iterations |
+| `aerodynamics.spanwise_panel_distribution: split_provided` | With irregular rib spacing, `uniform` re-meshes the panels and lays their loads on the wrong canopy strips |
+| `aerodynamics.n_aero_panels_per_struc_section: 2`, `gamma_loop_type: base`, `coupling.loop.max_iter: 300` | Mesh and iteration limit of all Hydra runs |
+| `canopy_stiffness`, `canopy_thickness` | Use the kite's own cloth; the LEI-V3's heavier cloth slows convergence |
+| `coupling.is_with_forcing_symmetry` | Only for really symmetric cases: no gravity at chi = 90 deg, zero elevation, azimuth and steering |
+
+**Thin tubes.** Billow's tube law (Breukels) is fitted for tubes of about 0.1 to
+0.3 m. Below about 0.083 m its limiting moment falls as the pressure rises, and at
+low pressure its initial bending stiffness turns negative and Billow stops ("the
+bending fit is not physical"). 46 of the Hydra's 63 tubes are thinner than 0.1 m.
+The Hydra results used a stopgap from AWETrim PR #74 (thin tubes take the fit at
+0.1 m, scaled with the diameter cubed), which was closed because the tube law
+belongs in Billow: see [Billow#4](https://github.com/awegroup/Billow/issues/4).
+Until that is fixed, a kite with thin tubes runs only at pressures where the fit
+stays physical, and its tube stiffness is uncertain.
 
 The PSM (wireframe) fidelity needs a front bridle line outboard of the outer strut
 to hold the tip. Kites without one (the Hydra) run on Billow full fidelity only.
@@ -131,8 +138,8 @@ to hold the tip. Kites without one (the Hydra) run on Billow full fidelity only.
 
 All from the repository root. `<kite>` is the folder name under `data/`.
 
-**Step 1** (5-10 min; set `KITE = "<kite>"` at the top of each script, `SHOW = False`
-for batch runs):
+**Step 1** (5-10 min; set `KITE = "<kite>"` at the top of each script, and `SHOW = False`
+for batch runs where the script has it):
 
 ```bash
 python examples/1_aerodynamics/solve_single_state.py
@@ -179,7 +186,7 @@ depower, a wider band also shifts the fit at the band ends.
 python examples/4_trajectory_optimization/cycle/fit_periodic_cycle_config.py --kite <kite> --size
 python examples/4_trajectory_optimization/cycle/run_full_cycle_opti.py --kite <kite>
 python examples/4_trajectory_optimization/cycle/run_cycle_power_curve.py --kite <kite> --winds 4:12:1
-# reel-out examples, --kite needs PR #77
+# reel-out examples
 python examples/4_trajectory_optimization/reelout/downloop_pattern.py --kite <kite> --no-show
 python examples/4_trajectory_optimization/reelout/helix_pattern.py --kite <kite> --no-show
 ```
@@ -213,11 +220,11 @@ position.
 | Symptom | Cause | What to do |
 |---------|-------|------------|
 | PSM: "ribs without a bridle attachment" | No front line outboard of the outer strut | Use Billow full fidelity |
-| Billow stops before the first iteration: "bending fit is not physical" | Tubes thinner than the tube law's range | `tube_fit_min_diameter` (PR #74) |
+| Billow stops before the first iteration: "bending fit is not physical" | Tubes thinner than the tube law's range | See "Thin tubes" above (Billow#4) |
 | The whole wing turns nose-down by many degrees | KCU side not in equilibrium, or slack lines | Place the tape ends so every line is taut; check the bridle |
-| The residual repeats a pattern until the iteration limit | Panel on its stall fold, or Aitken relaxation | `gamma_continuation` (PR #76) and a fixed relaxation factor |
+| The residual repeats a pattern until the iteration limit | Panel on its stall fold, or Aitken relaxation | `gamma_continuation` and a fixed relaxation factor |
 | Flat residual of about 20 N, alternating every iteration | Over-deformed tip on the wrinkling boundary | Lower load or another path to the state |
 | Gravity or elevation cases blow up | Forced symmetry on an asymmetric case | Switch forced symmetry off |
 | Sweep says "done, skipped" | The chain finished before | Delete its `chain_done` file or move the results |
-| Encoding error when reading a YAML file | File written in a Windows encoding | Save it as UTF-8 (AWETrim falls back to cp1252 with PR #75) |
+| Encoding error when reading a YAML file | File written in a Windows encoding | Save it as UTF-8 (AWETrim falls back to cp1252 with a warning) |
 | Step 4 ends with exit code 2 | A stage did not converge | Read the last "Constraint report" in the log |
